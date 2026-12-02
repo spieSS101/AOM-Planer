@@ -223,5 +223,5 @@ __marimo__/
 .streamlit/secrets.toml
 
 # AOM-Planer - Local event storage
-party_events.json
-party_events.json.*
+aom_events.json
+aom_events.json.*

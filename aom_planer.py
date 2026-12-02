@@ -5,16 +5,17 @@ import logging
 import discord
 from discord.ext import commands
 
+from aom_forms import AOMEventModal
+
 
 logger = logging.getLogger(__name__)
-
-START_MARKER = "AOM_START_MESSAGE"
 
 
 class AOMStartView(discord.ui.View):
 
-    def __init__(self):
+    def __init__(self, planer):
         super().__init__(timeout=None)
+        self.planer = planer
 
     @discord.ui.button(
         label="Veranstaltung erstellen",
@@ -27,9 +28,15 @@ class AOMStartView(discord.ui.View):
         interaction: discord.Interaction,
         button: discord.ui.Button
     ):
-        await interaction.response.send_message(
-            "Die Veranstaltungserstellung folgt in Kürze.",
-            ephemeral=True
+        if interaction.channel_id not in self.planer.channel_ids:
+            await interaction.response.send_message(
+                "Dieser Kanal ist nicht für den AOM Planer freigegeben.",
+                ephemeral=True
+            )
+            return
+
+        await interaction.response.send_modal(
+            AOMEventModal(self.planer.create_event)
         )
 
 
@@ -47,7 +54,7 @@ class AOMPlaner(commands.Cog):
             if channel_id.strip()
         }
 
-        self.bot.add_view(AOMStartView())
+        self.bot.add_view(AOMStartView(self))
 
     def create_start_embed(self):
         return discord.Embed(
@@ -83,7 +90,7 @@ class AOMPlaner(commands.Cog):
             if self.is_start_message(message):
                 await message.edit(
                     embed=self.create_start_embed(),
-                    view=AOMStartView()
+                    view=AOMStartView(self)
                 )
 
                 logger.info(
@@ -94,12 +101,19 @@ class AOMPlaner(commands.Cog):
 
         await channel.send(
             embed=self.create_start_embed(),
-            view=AOMStartView()
+            view=AOMStartView(self)
         )
 
         logger.info(
             "Startnachricht erstellt: %s",
             channel.name
+        )
+
+    async def create_event(self, interaction, event_data):
+        await interaction.response.send_message(
+            "Die Eingaben wurden erfolgreich geprüft. "
+            "Die Veröffentlichung ist noch nicht implementiert.",
+            ephemeral=True
         )
 
     @commands.Cog.listener()

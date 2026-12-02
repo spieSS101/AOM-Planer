@@ -11,6 +11,17 @@ from aom_embeds import create_event_layout
 from aom_votes import toggle_date_vote, toggle_wish_vote
 from aom_wishes import open_wish_modal
 
+from aom_storage import (
+    load_events,
+    save_events,
+    AOMStorageError
+)
+
+from aom_restore import (
+    register_event_views,
+    restore_events
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -44,12 +55,13 @@ class AOMStartView(discord.ui.View):
 class AOMPlaner(commands.Cog):
 
     def __init__(self, bot):
+
         self.bot = bot
 
         self.start_lock = asyncio.Lock()
         self.event_lock = asyncio.Lock()
 
-        self.events = {}
+        self.initialized = False
 
         self.channel_ids = {
             int(channel_id.strip())
@@ -59,9 +71,22 @@ class AOMPlaner(commands.Cog):
             if channel_id.strip()
         }
 
-        self.bot.add_view(AOMStartView(self))
+        self.events = load_events()
+
+    async def cog_load(self):
+
+        self.bot.add_view(
+            AOMStartView(self)
+        )
+
+        register_event_views(self)
+
+    def save_events(self):
+
+        save_events(self.events)
 
     def create_start_embed(self):
+
         return discord.Embed(
             title="AOM Planer",
             description="Nächste Promillekonferenz terminieren.",
@@ -85,11 +110,15 @@ class AOMPlaner(commands.Cog):
         channel = self.bot.get_channel(channel_id)
 
         if channel is None:
-            channel = await self.bot.fetch_channel(channel_id)
+            channel = await self.bot.fetch_channel(
+                channel_id
+            )
 
         if not isinstance(channel, discord.TextChannel):
+
             logger.warning(
-                "Kanal %s ist kein Textkanal.", channel_id
+                "Kanal %s ist kein Textkanal.",
+                channel_id
             )
             return
 
@@ -121,6 +150,7 @@ class AOMPlaner(commands.Cog):
     async def create_event(self, interaction, event_data):
 
         if not interaction.response.is_done():
+
             await interaction.response.defer(
                 ephemeral=True,
                 thinking=True
@@ -131,6 +161,7 @@ class AOMPlaner(commands.Cog):
             or interaction.channel_id != event_data["channel_id"]
             or interaction.user.id != event_data["creator_id"]
         ):
+
             await interaction.edit_original_response(
                 content="Diese Veranstaltung kann hier nicht erstellt werden."
             )
@@ -155,6 +186,7 @@ class AOMPlaner(commands.Cog):
         async with self.event_lock:
 
             try:
+
                 channel = self.bot.get_channel(
                     event_data["channel_id"]
                 )
@@ -164,7 +196,10 @@ class AOMPlaner(commands.Cog):
                         event_data["channel_id"]
                     )
 
-                if not isinstance(channel, discord.TextChannel):
+                if not isinstance(
+                    channel, discord.TextChannel
+                ):
+
                     await interaction.edit_original_response(
                         content="Der Veranstaltungskanal ist ungültig."
                     )
@@ -181,6 +216,7 @@ class AOMPlaner(commands.Cog):
                 )
 
             except (discord.HTTPException, ValueError):
+
                 logger.exception(
                     "Veranstaltung konnte nicht veröffentlicht werden."
                 )
@@ -197,17 +233,43 @@ class AOMPlaner(commands.Cog):
 
             self.events[event_id] = event_data
 
+            try:
+
+                self.save_events()
+
+            except AOMStorageError:
+
+                del self.events[event_id]
+
+                try:
+                    await message.delete()
+
+                except discord.HTTPException:
+                    logger.exception(
+                        "Nicht gespeicherte Veranstaltungsnachricht "
+                        "konnte nicht entfernt werden."
+                    )
+
+                await interaction.edit_original_response(
+                    content=(
+                        "Die Veranstaltung konnte nicht dauerhaft "
+                        "gespeichert werden."
+                    )
+                )
+                return
+
         logger.info(
-            "Veranstaltung erstellt: %s | Kanal: %s | ID: %s",
+            "Veranstaltung erstellt und gespeichert: %s | ID: %s",
             event_data["name"],
-            channel.name,
             event_id
         )
 
         try:
+
             await interaction.delete_original_response()
 
         except discord.HTTPException:
+
             logger.warning(
                 "Temporäre Antwort konnte nicht entfernt werden."
             )
@@ -218,6 +280,7 @@ class AOMPlaner(commands.Cog):
         event_id,
         date
     ):
+
         await toggle_date_vote(
             self,
             interaction,
@@ -232,6 +295,7 @@ class AOMPlaner(commands.Cog):
         category,
         wish_id
     ):
+
         await toggle_wish_vote(
             self,
             interaction,
@@ -246,6 +310,7 @@ class AOMPlaner(commands.Cog):
         event_id,
         category
     ):
+
         await open_wish_modal(
             self,
             interaction,
@@ -267,6 +332,7 @@ class AOMPlaner(commands.Cog):
             event_data = self.events.get(event_id)
 
             if event_data is None:
+
                 await interaction.followup.send(
                     "Diese Veranstaltung existiert nicht mehr.",
                     ephemeral=True
@@ -278,27 +344,60 @@ class AOMPlaner(commands.Cog):
                 or interaction.message is None
                 or interaction.message.id != event_data["message_id"]
             ):
+
                 await interaction.followup.send(
                     "Diese Veranstaltung ist ungültig.",
                     ephemeral=True
                 )
                 return
 
+            previous_page = event_data.get("page", 0)
+
             try:
+
                 layout = create_event_layout(
                     self,
                     event_data,
                     page=page
                 )
 
+                event_data["page"] = layout.page
+
+                self.save_events()
+
+            except (AOMStorageError, ValueError):
+
+                event_data["page"] = previous_page
+
+                logger.exception(
+                    "Veranstaltungsseite konnte nicht gespeichert werden."
+                )
+
+                await interaction.followup.send(
+                    "Die Seite konnte nicht gewechselt werden.",
+                    ephemeral=True
+                )
+                return
+
+            try:
+
                 await interaction.message.edit(
                     view=layout,
                     allowed_mentions=discord.AllowedMentions.none()
                 )
 
-                event_data["page"] = layout.page
+            except discord.HTTPException:
 
-            except (discord.HTTPException, ValueError):
+                event_data["page"] = previous_page
+
+                try:
+                    self.save_events()
+
+                except AOMStorageError:
+                    logger.exception(
+                        "Vorherige Seite konnte nicht gespeichert werden."
+                    )
+
                 logger.exception(
                     "Veranstaltungsseite konnte nicht gewechselt werden."
                 )
@@ -313,23 +412,57 @@ class AOMPlaner(commands.Cog):
 
         async with self.start_lock:
 
+            if self.initialized:
+                return
+
             if not self.channel_ids:
+
                 logger.warning(
                     "Keine AOM_CHANNEL_IDS konfiguriert."
                 )
                 return
 
+            try:
+
+                await restore_events(self)
+
+            except AOMStorageError:
+
+                logger.exception(
+                    "Wiederherstellung der Veranstaltungen fehlgeschlagen."
+                )
+                return
+
+            all_channels_ready = True
+
             for channel_id in self.channel_ids:
 
                 try:
-                    await self.ensure_start_message(channel_id)
+
+                    await self.ensure_start_message(
+                        channel_id
+                    )
 
                 except discord.HTTPException:
+
+                    all_channels_ready = False
+
                     logger.exception(
                         "Fehler im Kanal %s",
                         channel_id
                     )
 
+            self.initialized = all_channels_ready
+
+            if self.initialized:
+
+                logger.info(
+                    "AOM Planer vollständig initialisiert."
+                )
+
 
 async def setup(bot):
-    await bot.add_cog(AOMPlaner(bot))
+
+    await bot.add_cog(
+        AOMPlaner(bot)
+    )

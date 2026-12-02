@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import discord
 
 from aom_embeds import WISH_CATEGORIES, create_event_layout
+from aom_storage import AOMStorageError
 
 
 logger = logging.getLogger(__name__)
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 class AOMWishModal(discord.ui.Modal):
 
     def __init__(self, planer, event_id, category, user_id):
+
         super().__init__(
             title=f"Wunsch hinzufügen – {WISH_CATEGORIES[category]}"[:45],
             timeout=600
@@ -34,6 +36,7 @@ class AOMWishModal(discord.ui.Modal):
     async def on_submit(self, interaction):
 
         if interaction.user.id != self.user_id:
+
             await interaction.response.send_message(
                 "Dieses Formular gehört einem anderen Nutzer.",
                 ephemeral=True
@@ -45,6 +48,7 @@ class AOMWishModal(discord.ui.Modal):
         )
 
         if not name:
+
             await interaction.response.send_message(
                 "Bitte gib einen gültigen Wunsch ein.",
                 ephemeral=True
@@ -70,6 +74,7 @@ async def open_wish_modal(
     event_data = planer.events.get(event_id)
 
     if event_data is None:
+
         await interaction.response.send_message(
             "Diese Veranstaltung existiert nicht mehr.",
             ephemeral=True
@@ -81,6 +86,7 @@ async def open_wish_modal(
         or interaction.message is None
         or interaction.message.id != event_data["message_id"]
     ):
+
         await interaction.response.send_message(
             "Diese Veranstaltung ist ungültig.",
             ephemeral=True
@@ -88,6 +94,7 @@ async def open_wish_modal(
         return
 
     if category not in WISH_CATEGORIES:
+
         await interaction.response.send_message(
             "Diese Wunschkategorie ist ungültig.",
             ephemeral=True
@@ -122,18 +129,21 @@ async def add_wish(
         event_data = planer.events.get(event_id)
 
         if event_data is None:
+
             await interaction.edit_original_response(
                 content="Diese Veranstaltung existiert nicht mehr."
             )
             return
 
         if interaction.channel_id != event_data["channel_id"]:
+
             await interaction.edit_original_response(
                 content="Diese Veranstaltung gehört zu einem anderen Kanal."
             )
             return
 
         if category not in WISH_CATEGORIES:
+
             await interaction.edit_original_response(
                 content="Diese Wunschkategorie ist ungültig."
             )
@@ -142,6 +152,8 @@ async def add_wish(
         wishes = event_data.setdefault(
             "wishes", {}
         ).setdefault(category, [])
+
+        previous_page = event_data.get("page", 0)
 
         # KI-Duplikaterkennung wird später
         # an dieser Stelle integriert.
@@ -159,11 +171,43 @@ async def add_wish(
         wishes.append(wish)
 
         try:
+
+            layout = create_event_layout(
+                planer,
+                event_data,
+                page=previous_page
+            )
+
+            event_data["page"] = layout.page
+
+            planer.save_events()
+
+        except (AOMStorageError, ValueError):
+
+            wishes.remove(wish)
+
+            event_data["page"] = previous_page
+
+            logger.exception(
+                "Wunsch konnte nicht gespeichert werden."
+            )
+
+            await interaction.edit_original_response(
+                content=(
+                    "Dein Wunsch konnte nicht dauerhaft "
+                    "gespeichert werden."
+                )
+            )
+            return
+
+        try:
+
             channel = planer.bot.get_channel(
                 event_data["channel_id"]
             )
 
             if channel is None:
+
                 channel = await planer.bot.fetch_channel(
                     event_data["channel_id"]
                 )
@@ -172,43 +216,41 @@ async def add_wish(
                 event_data["message_id"]
             )
 
-            layout = create_event_layout(
-                planer,
-                event_data,
-                page=event_data.get("page", 0)
-            )
-
             await message.edit(
                 view=layout,
                 allowed_mentions=discord.AllowedMentions.none()
             )
 
         except (discord.HTTPException, ValueError):
-            wishes.remove(wish)
 
             logger.exception(
-                "Wunsch konnte nicht hinzugefügt werden."
+                "Gespeicherter Wunsch konnte "
+                "in Discord nicht angezeigt werden."
             )
 
             await interaction.edit_original_response(
                 content=(
-                    "Dein Wunsch konnte nicht hinzugefügt werden. "
-                    "Bitte versuche es erneut."
+                    "Dein Wunsch wurde gespeichert, "
+                    "aber die öffentliche Übersicht konnte "
+                    "nicht aktualisiert werden."
                 )
             )
             return
 
         logger.info(
-            "Wunsch hinzugefügt: %s | Kategorie: %s | Event: %s",
+            "Wunsch hinzugefügt und gespeichert: "
+            "%s | Kategorie: %s | Event: %s",
             name,
             category,
             event_id
         )
 
-        try:
-            await interaction.delete_original_response()
+    try:
 
-        except discord.HTTPException:
-            logger.warning(
-                "Temporäre Antwort konnte nicht entfernt werden."
-            )
+        await interaction.delete_original_response()
+
+    except discord.HTTPException:
+
+        logger.warning(
+            "Temporäre Antwort konnte nicht entfernt werden."
+        )

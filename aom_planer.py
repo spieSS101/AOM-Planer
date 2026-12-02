@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from aom_forms import AOMEventModal
 from aom_embeds import create_event_embed
+from aom_votes import open_date_vote
 
 
 logger = logging.getLogger(__name__)
@@ -42,11 +43,41 @@ class AOMStartView(discord.ui.View):
         )
 
 
+class AOMEventView(discord.ui.View):
+
+    def __init__(self, planer, event_id):
+        super().__init__(timeout=None)
+
+        self.planer = planer
+        self.event_id = event_id
+
+        date_button = discord.ui.Button(
+            label="Termin abstimmen",
+            emoji="📅",
+            style=discord.ButtonStyle.primary,
+            custom_id=f"aom:date_vote:{event_id}",
+            row=0
+        )
+
+        date_button.callback = self.date_vote
+
+        self.add_item(date_button)
+
+    async def date_vote(self, interaction):
+        await open_date_vote(
+            self.planer,
+            interaction,
+            self.event_id
+        )
+
+
 class AOMPlaner(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
+
         self.start_lock = asyncio.Lock()
+        self.event_lock = asyncio.Lock()
 
         self.events = {}
 
@@ -146,45 +177,48 @@ class AOMPlaner(commands.Cog):
             "other": []
         }
 
-        try:
-            channel = self.bot.get_channel(
-                event_data["channel_id"]
-            )
+        async with self.event_lock:
 
-            if channel is None:
-                channel = await self.bot.fetch_channel(
+            try:
+                channel = self.bot.get_channel(
                     event_data["channel_id"]
                 )
 
-            if not isinstance(channel, discord.TextChannel):
+                if channel is None:
+                    channel = await self.bot.fetch_channel(
+                        event_data["channel_id"]
+                    )
+
+                if not isinstance(channel, discord.TextChannel):
+                    await interaction.edit_original_response(
+                        content="Der Veranstaltungskanal ist ungültig."
+                    )
+                    return
+
+                embed = create_event_embed(event_data)
+
+                message = await channel.send(
+                    embed=embed,
+                    view=AOMEventView(self, event_id),
+                    allowed_mentions=discord.AllowedMentions.none()
+                )
+
+            except discord.HTTPException:
+                logger.exception(
+                    "Veranstaltung konnte nicht veröffentlicht werden."
+                )
+
                 await interaction.edit_original_response(
-                    content="Der Veranstaltungskanal ist ungültig."
+                    content=(
+                        "Die Veranstaltung konnte nicht veröffentlicht "
+                        "werden. Bitte versuche es erneut."
+                    )
                 )
                 return
 
-            embed = create_event_embed(event_data)
+            event_data["message_id"] = message.id
 
-            message = await channel.send(
-                embed=embed,
-                allowed_mentions=discord.AllowedMentions.none()
-            )
-
-        except discord.HTTPException:
-            logger.exception(
-                "Veranstaltung konnte nicht veröffentlicht werden."
-            )
-
-            await interaction.edit_original_response(
-                content=(
-                    "Die Veranstaltung konnte nicht veröffentlicht "
-                    "werden. Bitte versuche es erneut."
-                )
-            )
-            return
-
-        event_data["message_id"] = message.id
-
-        self.events[event_id] = event_data
+            self.events[event_id] = event_data
 
         logger.info(
             "Veranstaltung erstellt: %s | Kanal: %s | ID: %s",

@@ -1,0 +1,207 @@
+import logging
+
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
+
+import discord
+from discord.ext import tasks
+
+from aom_storage import AOMStorageError
+
+
+logger = logging.getLogger(__name__)
+
+BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
+
+
+def get_expiration_date(event_data):
+
+    latest_date = max(
+        datetime.strptime(date, "%d.%m.%Y")
+        for date in event_data["dates"]
+    )
+
+    end_of_day = (
+        latest_date + timedelta(days=1)
+    ).replace(tzinfo=BERLIN_TIMEZONE)
+
+    return (
+        end_of_day.astimezone(timezone.utc)
+        + timedelta(hours=48)
+    )
+
+
+class AOMCleanup:
+
+    def __init__(self, planer):
+
+        self.planer = planer
+
+    def start(self):
+
+        if not self.cleanup_loop.is_running():
+
+            self.cleanup_loop.start()
+
+            logger.info(
+                "Automatische Veranstaltungsbereinigung gestartet."
+            )
+
+    def stop(self):
+
+        if self.cleanup_loop.is_running():
+
+            self.cleanup_loop.cancel()
+
+    @tasks.loop(minutes=1)
+    async def cleanup_loop(self):
+
+        await self.cleanup_expired_events()
+
+    @cleanup_loop.before_loop
+    async def before_cleanup(self):
+
+        await self.planer.bot.wait_until_ready()
+
+    async def cleanup_expired_events(self):
+
+        if not self.planer.initialized:
+            return
+
+        async with self.planer.event_lock:
+
+            now = datetime.now(timezone.utc)
+
+            for event_id, event_data in list(
+                self.planer.events.items()
+            ):
+
+                try:
+
+                    expiration_date = get_expiration_date(
+                        event_data
+                    )
+
+                    if now < expiration_date:
+                        continue
+
+                    await self.delete_expired_event(
+                        event_id,
+                        event_data
+                    )
+
+                except Exception:
+
+                    logger.exception(
+                        "Fehler bei der automatischen "
+                        "Veranstaltungsbereinigung: %s",
+                        event_id
+                    )
+
+    async def delete_expired_event(
+        self,
+        event_id,
+        event_data
+    ):
+
+        if (
+            event_data["channel_id"]
+            not in self.planer.channel_ids
+        ):
+
+            logger.warning(
+                "Automatische Löschung verweigert: "
+                "Kanal nicht freigegeben | Event: %s",
+                event_id
+            )
+
+            return
+
+        try:
+
+            channel = self.planer.bot.get_channel(
+                event_data["channel_id"]
+            )
+
+            if channel is None:
+
+                channel = await self.planer.bot.fetch_channel(
+                    event_data["channel_id"]
+                )
+
+            if not isinstance(
+                channel, discord.TextChannel
+            ):
+
+                logger.warning(
+                    "Ungültiger Veranstaltungskanal: %s",
+                    event_id
+                )
+
+                return
+
+            message = await channel.fetch_message(
+                event_data["message_id"]
+            )
+
+            if message.author.id != self.planer.bot.user.id:
+
+                logger.warning(
+                    "Automatische Löschung verweigert: "
+                    "Nachricht gehört nicht zum AOM Planer."
+                )
+
+                return
+
+            if self.planer.is_start_message(message):
+
+                logger.warning(
+                    "Automatische Löschung verweigert: "
+                    "Permanente Startnachricht erkannt."
+                )
+
+                return
+
+            await message.delete()
+
+        except discord.NotFound:
+
+            logger.info(
+                "Abgelaufene Veranstaltungsnachricht "
+                "existiert bereits nicht mehr: %s",
+                event_id
+            )
+
+        except discord.HTTPException:
+
+            logger.exception(
+                "Abgelaufene Veranstaltung konnte "
+                "nicht gelöscht werden: %s",
+                event_id
+            )
+
+            return
+
+        del self.planer.events[event_id]
+
+        try:
+
+            self.planer.save_events()
+
+        except AOMStorageError:
+
+            self.planer.events[event_id] = event_data
+
+            logger.exception(
+                "Automatische Löschung konnte "
+                "nicht gespeichert werden: %s",
+                event_id
+            )
+
+            return
+
+        logger.info(
+            "Veranstaltung automatisch gelöscht: %s | ID: %s",
+            event_data["name"],
+            event_id
+        )

@@ -1,140 +1,268 @@
-import os
-import asyncio
-import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import discord
-from discord.ext import commands
 
-from aom_forms import AOMEventModal
-
-
-logger = logging.getLogger(__name__)
+from aom_location import convert_location_url, LocationError
 
 
-class AOMStartView(discord.ui.View):
+TIMEZONE = ZoneInfo("Europe/Berlin")
 
-    def __init__(self, planer):
-        super().__init__(timeout=None)
-        self.planer = planer
+
+class AOMEventModal(discord.ui.Modal):
+
+    def __init__(self, on_complete):
+        super().__init__(title="Veranstaltung erstellen")
+        self.on_complete = on_complete
+
+    event_name = discord.ui.TextInput(
+        label="Veranstaltungsname",
+        placeholder="Stammtisch Dezember",
+        max_length=100,
+        required=True
+    )
+
+    description = discord.ui.TextInput(
+        label="Beschreibung",
+        placeholder="Was steht an?",
+        style=discord.TextStyle.paragraph,
+        max_length=500,
+        required=True
+    )
+
+    dates = discord.ui.TextInput(
+        label="Terminvorschläge",
+        placeholder="11.12.2026\n12.12.2026\n18.12.2026",
+        style=discord.TextStyle.paragraph,
+        max_length=200,
+        required=True
+    )
+
+    event_time = discord.ui.TextInput(
+        label="Uhrzeit",
+        placeholder="20 Uhr, Abends, Ganztägig ...",
+        max_length=100,
+        required=True
+    )
+
+    location = discord.ui.TextInput(
+        label="Ort",
+        placeholder="Adresse oder Treffpunkt",
+        max_length=150,
+        required=True
+    )
+
+    async def on_submit(self, interaction):
+        today = datetime.now(TIMEZONE).date()
+        valid_dates = set()
+
+        lines = [
+            line.strip()
+            for line in self.dates.value.splitlines()
+            if line.strip()
+        ]
+
+        if not 1 <= len(lines) <= 10:
+            await interaction.response.send_message(
+                "Bitte gib 1 bis 10 Terminvorschläge an.",
+                ephemeral=True
+            )
+            return
+
+        for line in lines:
+            try:
+                date = datetime.strptime(
+                    line, "%d.%m.%Y"
+                ).date()
+
+                if date < today:
+                    raise ValueError
+
+                valid_dates.add(date)
+
+            except ValueError:
+                await interaction.response.send_message(
+                    f"Ungültiger Termin: {line}\n"
+                    "Bitte verwende TT.MM.JJJJ und "
+                    "keine vergangenen Termine.",
+                    ephemeral=True
+                )
+                return
+
+        event_data = {
+            "name": self.event_name.value.strip(),
+            "description": self.description.value.strip(),
+            "dates": [
+                date.strftime("%d.%m.%Y")
+                for date in sorted(valid_dates)
+            ],
+            "time": self.event_time.value.strip(),
+            "location": self.location.value.strip(),
+            "location_url": None,
+            "google_maps": None,
+            "apple_maps": None,
+            "latitude": None,
+            "longitude": None,
+            "creator_id": interaction.user.id,
+            "channel_id": interaction.channel_id
+        }
+
+        required_fields = (
+            "name", "description", "time", "location"
+        )
+
+        if any(not event_data[key] for key in required_fields):
+            await interaction.response.send_message(
+                "Bitte fülle alle Pflichtfelder aus.",
+                ephemeral=True
+            )
+            return
+
+        await interaction.response.send_message(
+            "**Möchtest du einen Standortlink hinzufügen?**\n\n"
+            "Füge einen Google Maps- oder Apple Karten-Link ein. "
+            "Es wird automatisch ein Link "
+            "für beide Kartendienste erstellt.",
+            view=AOMLocationView(
+                event_data,
+                self.on_complete
+            ),
+            ephemeral=True
+        )
+
+
+class AOMLocationView(discord.ui.View):
+
+    def __init__(self, event_data, on_complete):
+        super().__init__(timeout=600)
+        self.event_data = event_data
+        self.on_complete = on_complete
+        self.completed = False
+        self.processing = False
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.event_data["creator_id"]:
+            await interaction.response.send_message(
+                "Dieses Formular gehört einem anderen Nutzer.",
+                ephemeral=True
+            )
+            return False
+
+        return True
 
     @discord.ui.button(
-        label="Veranstaltung erstellen",
-        emoji="📅",
-        style=discord.ButtonStyle.primary,
-        custom_id="aom:create_event"
+        label="Standortlink hinzufügen",
+        emoji="📍",
+        style=discord.ButtonStyle.primary
     )
-    async def create_event(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
-        if interaction.channel_id not in self.planer.channel_ids:
+    async def add_location(self, interaction, button):
+        if self.completed or self.processing:
             await interaction.response.send_message(
-                "Dieser Kanal ist nicht für den AOM Planer freigegeben.",
+                "Diese Planung wird bereits verarbeitet "
+                "oder wurde abgeschlossen.",
                 ephemeral=True
             )
             return
 
         await interaction.response.send_modal(
-            AOMEventModal(self.planer.create_event)
+            AOMLocationModal(self)
+        )
+
+    @discord.ui.button(
+        label="Ohne Link veröffentlichen",
+        style=discord.ButtonStyle.secondary
+    )
+    async def skip_location(self, interaction, button):
+        await self.finish(interaction, None)
+
+    async def finish(self, interaction, location_data):
+        if self.completed or self.is_finished() or self.processing:
+            message = (
+                "Diese Planung ist nicht mehr verfügbar "
+                "oder wird bereits verarbeitet."
+            )
+
+            if interaction.response.is_done():
+                await interaction.followup.send(
+                    message, ephemeral=True
+                )
+            else:
+                await interaction.response.send_message(
+                    message, ephemeral=True
+                )
+            return
+
+        self.completed = True
+
+        if location_data:
+            self.event_data.update({
+                "location_url": location_data["original_url"],
+                "google_maps": location_data["google_maps"],
+                "apple_maps": location_data["apple_maps"],
+                "latitude": location_data["latitude"],
+                "longitude": location_data["longitude"]
+            })
+
+        self.stop()
+
+        await self.on_complete(
+            interaction,
+            self.event_data
         )
 
 
-class AOMPlaner(commands.Cog):
+class AOMLocationModal(discord.ui.Modal):
 
-    def __init__(self, bot):
-        self.bot = bot
-        self.start_lock = asyncio.Lock()
+    def __init__(self, parent_view):
+        super().__init__(title="Standortlink hinzufügen")
+        self.parent_view = parent_view
 
-        self.channel_ids = {
-            int(channel_id.strip())
-            for channel_id in os.getenv(
-                "AOM_CHANNEL_IDS", ""
-            ).split(",")
-            if channel_id.strip()
-        }
+    location_url = discord.ui.TextInput(
+        label="Google Maps oder Apple Karten",
+        placeholder="https://maps.app.goo.gl/... oder maps.apple.com",
+        max_length=2000,
+        required=True
+    )
 
-        self.bot.add_view(AOMStartView(self))
+    async def on_submit(self, interaction):
+        view = self.parent_view
 
-    def create_start_embed(self):
-        return discord.Embed(
-            title="AOM Planer",
-            description="Nächste Promillekonferenz terminieren.",
-            color=discord.Color.dark_teal()
-        )
-
-    def is_start_message(self, message):
-        if message.author.id != self.bot.user.id:
-            return False
-
-        return any(
-            getattr(component, "custom_id", None)
-            == "aom:create_event"
-            for row in message.components
-            for component in getattr(row, "children", [])
-        )
-
-    async def ensure_start_message(self, channel_id):
-        channel = self.bot.get_channel(channel_id)
-
-        if channel is None:
-            channel = await self.bot.fetch_channel(channel_id)
-
-        if not isinstance(channel, discord.TextChannel):
-            logger.warning(
-                "Kanal %s ist kein Textkanal.", channel_id
+        if (
+            view.completed
+            or view.processing
+            or view.is_finished()
+            or interaction.user.id != view.event_data["creator_id"]
+        ):
+            await interaction.response.send_message(
+                "Diese Planung ist nicht mehr verfügbar.",
+                ephemeral=True
             )
             return
 
-        async for message in channel.history(limit=None):
-            if self.is_start_message(message):
-                await message.edit(
-                    embed=self.create_start_embed(),
-                    view=AOMStartView(self)
-                )
+        view.processing = True
 
-                logger.info(
-                    "Startnachricht aktualisiert: %s",
-                    channel.name
-                )
-                return
+        try:
+            await interaction.response.defer(
+                ephemeral=True,
+                thinking=True
+            )
 
-        await channel.send(
-            embed=self.create_start_embed(),
-            view=AOMStartView(self)
-        )
+            location_data = await convert_location_url(
+                self.location_url.value.strip()
+            )
 
-        logger.info(
-            "Startnachricht erstellt: %s",
-            channel.name
-        )
+        except LocationError as error:
+            await interaction.followup.send(
+                f"**Standort konnte nicht verarbeitet werden.**\n\n"
+                f"{error}\n\n"
+                "Du kannst über die vorherige Nachricht "
+                "einen anderen Link eingeben oder "
+                "ohne Standortlink fortfahren.",
+                ephemeral=True
+            )
+            return
 
-    async def create_event(self, interaction, event_data):
-        await interaction.response.send_message(
-            "Die Eingaben wurden erfolgreich geprüft. "
-            "Die Veröffentlichung ist noch nicht implementiert.",
-            ephemeral=True
-        )
+        finally:
+            view.processing = False
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        async with self.start_lock:
-
-            if not self.channel_ids:
-                logger.warning(
-                    "Keine AOM_CHANNEL_IDS konfiguriert."
-                )
-                return
-
-            for channel_id in self.channel_ids:
-                try:
-                    await self.ensure_start_message(channel_id)
-
-                except discord.HTTPException:
-                    logger.exception(
-                        "Fehler im Kanal %s", channel_id
-                    )
-
-
-async def setup(bot):
-    await bot.add_cog(AOMPlaner(bot))
+        await view.finish(interaction, location_data)

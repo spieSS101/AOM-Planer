@@ -1,11 +1,13 @@
 import os
 import asyncio
 import logging
+import uuid
 
 import discord
 from discord.ext import commands
 
 from aom_forms import AOMEventModal
+from aom_embeds import create_event_embed
 
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,8 @@ class AOMPlaner(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.start_lock = asyncio.Lock()
+
+        self.events = {}
 
         self.channel_ids = {
             int(channel_id.strip())
@@ -110,10 +114,90 @@ class AOMPlaner(commands.Cog):
         )
 
     async def create_event(self, interaction, event_data):
-        await interaction.response.send_message(
-            "Die Eingaben wurden erfolgreich geprüft. "
-            "Die Veröffentlichung ist noch nicht implementiert.",
-            ephemeral=True
+
+        if not interaction.response.is_done():
+            await interaction.response.defer(
+                ephemeral=True,
+                thinking=True
+            )
+
+        if (
+            interaction.channel_id not in self.channel_ids
+            or interaction.channel_id != event_data["channel_id"]
+            or interaction.user.id != event_data["creator_id"]
+        ):
+            await interaction.edit_original_response(
+                content="Diese Veranstaltung kann hier nicht erstellt werden."
+            )
+            return
+
+        event_id = uuid.uuid4().hex
+
+        event_data["event_id"] = event_id
+
+        event_data["date_votes"] = {
+            date: []
+            for date in event_data["dates"]
+        }
+
+        event_data["wishes"] = {
+            "alcohol": [],
+            "food": [],
+            "other": []
+        }
+
+        try:
+            channel = self.bot.get_channel(
+                event_data["channel_id"]
+            )
+
+            if channel is None:
+                channel = await self.bot.fetch_channel(
+                    event_data["channel_id"]
+                )
+
+            if not isinstance(channel, discord.TextChannel):
+                await interaction.edit_original_response(
+                    content="Der Veranstaltungskanal ist ungültig."
+                )
+                return
+
+            embed = create_event_embed(event_data)
+
+            message = await channel.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none()
+            )
+
+        except discord.HTTPException:
+            logger.exception(
+                "Veranstaltung konnte nicht veröffentlicht werden."
+            )
+
+            await interaction.edit_original_response(
+                content=(
+                    "Die Veranstaltung konnte nicht veröffentlicht "
+                    "werden. Bitte versuche es erneut."
+                )
+            )
+            return
+
+        event_data["message_id"] = message.id
+
+        self.events[event_id] = event_data
+
+        logger.info(
+            "Veranstaltung erstellt: %s | Kanal: %s | ID: %s",
+            event_data["name"],
+            channel.name,
+            event_id
+        )
+
+        await interaction.edit_original_response(
+            content=(
+                "✅ Deine Veranstaltung wurde erfolgreich erstellt.\n\n"
+                f"[Zur Veranstaltung]({message.jump_url})"
+            )
         )
 
     @commands.Cog.listener()

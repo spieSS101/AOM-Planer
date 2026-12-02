@@ -4,73 +4,24 @@ from datetime import datetime, timezone
 
 import discord
 
-from aom_embeds import WISH_CATEGORIES, create_event_embed
+from aom_embeds import WISH_CATEGORIES, create_event_layout
 
 
 logger = logging.getLogger(__name__)
 
 
-class AOMWishCategorySelect(discord.ui.Select):
-
-    def __init__(self):
-        options = [
-            discord.SelectOption(
-                label=title,
-                value=category
-            )
-            for category, title in WISH_CATEGORIES.items()
-        ]
-
-        super().__init__(
-            placeholder="Wähle eine Wunschkategorie",
-            min_values=1,
-            max_values=1,
-            options=options
-        )
-
-    async def callback(self, interaction):
-        await interaction.response.send_modal(
-            AOMWishModal(
-                self.view.planer,
-                self.view.event_id,
-                self.values[0]
-            )
-        )
-
-
-class AOMWishCategoryView(discord.ui.View):
-
-    def __init__(self, planer, event_id, user_id):
-        super().__init__(timeout=600)
-
-        self.planer = planer
-        self.event_id = event_id
-        self.user_id = user_id
-
-        self.add_item(AOMWishCategorySelect())
-
-    async def interaction_check(self, interaction):
-        if interaction.user.id != self.user_id:
-            await interaction.response.send_message(
-                "Diese Auswahl gehört einem anderen Nutzer.",
-                ephemeral=True
-            )
-            return False
-
-        return True
-
-
 class AOMWishModal(discord.ui.Modal):
 
-    def __init__(self, planer, event_id, category):
+    def __init__(self, planer, event_id, category, user_id):
         super().__init__(
-            title=f"Wunsch hinzufügen – {WISH_CATEGORIES[category]}"
-            [:45]
+            title=f"Wunsch hinzufügen – {WISH_CATEGORIES[category]}"[:45],
+            timeout=600
         )
 
         self.planer = planer
         self.event_id = event_id
         self.category = category
+        self.user_id = user_id
 
     wish_name = discord.ui.TextInput(
         label="Was wünschst du dir?",
@@ -81,6 +32,14 @@ class AOMWishModal(discord.ui.Modal):
     )
 
     async def on_submit(self, interaction):
+
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                "Dieses Formular gehört einem anderen Nutzer.",
+                ephemeral=True
+            )
+            return
+
         name = " ".join(
             self.wish_name.value.strip().split()
         )
@@ -101,7 +60,12 @@ class AOMWishModal(discord.ui.Modal):
         )
 
 
-async def open_wish_creation(planer, interaction, event_id):
+async def open_wish_modal(
+    planer,
+    interaction,
+    event_id,
+    category
+):
 
     event_data = planer.events.get(event_id)
 
@@ -112,22 +76,31 @@ async def open_wish_creation(planer, interaction, event_id):
         )
         return
 
-    if interaction.channel_id != event_data["channel_id"]:
+    if (
+        interaction.channel_id != event_data["channel_id"]
+        or interaction.message is None
+        or interaction.message.id != event_data["message_id"]
+    ):
         await interaction.response.send_message(
-            "Diese Veranstaltung gehört zu einem anderen Kanal.",
+            "Diese Veranstaltung ist ungültig.",
             ephemeral=True
         )
         return
 
-    await interaction.response.send_message(
-        f"**➕ Wunsch hinzufügen – {event_data['name']}**\n\n"
-        "Wähle eine Kategorie aus.",
-        view=AOMWishCategoryView(
+    if category not in WISH_CATEGORIES:
+        await interaction.response.send_message(
+            "Diese Wunschkategorie ist ungültig.",
+            ephemeral=True
+        )
+        return
+
+    await interaction.response.send_modal(
+        AOMWishModal(
             planer,
             event_id,
+            category,
             interaction.user.id
-        ),
-        ephemeral=True
+        )
     )
 
 
@@ -170,8 +143,8 @@ async def add_wish(
             "wishes", {}
         ).setdefault(category, [])
 
-        # Die semantische Duplikaterkennung durch KI
-        # wird später an dieser Stelle integriert.
+        # KI-Duplikaterkennung wird später
+        # an dieser Stelle integriert.
 
         wish = {
             "wish_id": uuid.uuid4().hex,
@@ -199,12 +172,18 @@ async def add_wish(
                 event_data["message_id"]
             )
 
+            layout = create_event_layout(
+                planer,
+                event_data,
+                page=event_data.get("page", 0)
+            )
+
             await message.edit(
-                embed=create_event_embed(event_data),
+                view=layout,
                 allowed_mentions=discord.AllowedMentions.none()
             )
 
-        except discord.HTTPException:
+        except (discord.HTTPException, ValueError):
             wishes.remove(wish)
 
             logger.exception(

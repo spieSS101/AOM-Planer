@@ -3,6 +3,7 @@ import logging
 import discord
 
 from aom_embeds import create_event_layout
+from aom_storage import AOMStorageError
 
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,7 @@ async def toggle_vote(
     category=None,
     wish_id=None
 ):
+
     await interaction.response.defer()
 
     async with planer.event_lock:
@@ -23,6 +25,7 @@ async def toggle_vote(
         event_data = planer.events.get(event_id)
 
         if event_data is None:
+
             await interaction.followup.send(
                 "Diese Veranstaltung existiert nicht mehr.",
                 ephemeral=True
@@ -34,6 +37,7 @@ async def toggle_vote(
             or interaction.message is None
             or interaction.message.id != event_data["message_id"]
         ):
+
             await interaction.followup.send(
                 "Diese Abstimmung ist ungültig.",
                 ephemeral=True
@@ -43,6 +47,7 @@ async def toggle_vote(
         if date is not None:
 
             if date not in event_data["dates"]:
+
                 await interaction.followup.send(
                     "Dieser Termin existiert nicht mehr.",
                     ephemeral=True
@@ -68,6 +73,7 @@ async def toggle_vote(
             )
 
             if wish is None:
+
                 await interaction.followup.send(
                     "Dieser Wunsch existiert nicht mehr.",
                     ephemeral=True
@@ -77,30 +83,39 @@ async def toggle_vote(
             voters = wish.setdefault("votes", [])
 
         previous_votes = list(voters)
+        previous_page = event_data.get("page", 0)
+
         user_id = interaction.user.id
 
         if user_id in voters:
+
             voters.remove(user_id)
+            action = "zurückgezogen"
+
         else:
+
             voters.append(user_id)
+            action = "abgegeben"
 
         try:
+
             layout = create_event_layout(
                 planer,
                 event_data,
-                page=event_data.get("page", 0)
+                page=previous_page
             )
 
-            await interaction.message.edit(
-                view=layout,
-                allowed_mentions=discord.AllowedMentions.none()
-            )
+            event_data["page"] = layout.page
 
-        except (discord.HTTPException, ValueError):
+            planer.save_events()
+
+        except (AOMStorageError, ValueError):
+
             voters[:] = previous_votes
+            event_data["page"] = previous_page
 
             logger.exception(
-                "Abstimmung konnte nicht aktualisiert werden."
+                "Abstimmung konnte nicht gespeichert werden."
             )
 
             await interaction.followup.send(
@@ -109,8 +124,31 @@ async def toggle_vote(
             )
             return
 
+        try:
+
+            await interaction.message.edit(
+                view=layout,
+                allowed_mentions=discord.AllowedMentions.none()
+            )
+
+        except (discord.HTTPException, ValueError):
+
+            logger.exception(
+                "Gespeicherte Abstimmung konnte "
+                "in Discord nicht angezeigt werden."
+            )
+
+            await interaction.followup.send(
+                "Deine Stimme wurde gespeichert, "
+                "aber die öffentliche Übersicht konnte "
+                "nicht aktualisiert werden.",
+                ephemeral=True
+            )
+            return
+
         logger.info(
-            "Abstimmung aktualisiert | Event: %s | Nutzer: %s",
+            "Stimme %s | Event: %s | Nutzer: %s",
+            action,
             event_id,
             user_id
         )
@@ -122,6 +160,7 @@ async def toggle_date_vote(
     event_id,
     date
 ):
+
     await toggle_vote(
         planer,
         interaction,
@@ -137,6 +176,7 @@ async def toggle_wish_vote(
     category,
     wish_id
 ):
+
     await toggle_vote(
         planer,
         interaction,

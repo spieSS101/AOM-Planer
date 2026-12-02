@@ -1,3 +1,4 @@
+
 import os
 import asyncio
 import logging
@@ -10,6 +11,7 @@ from aom_forms import AOMEventModal
 from aom_embeds import create_event_layout
 from aom_votes import toggle_date_vote, toggle_wish_vote
 from aom_wishes import open_wish_modal
+from aom_cleanup import AOMCleanup
 
 from aom_storage import (
     load_events,
@@ -29,6 +31,7 @@ logger = logging.getLogger(__name__)
 class AOMStartView(discord.ui.View):
 
     def __init__(self, planer):
+
         super().__init__(timeout=None)
         self.planer = planer
 
@@ -41,6 +44,7 @@ class AOMStartView(discord.ui.View):
     async def create_event(self, interaction, button):
 
         if interaction.channel_id not in self.planer.channel_ids:
+
             await interaction.response.send_message(
                 "Dieser Kanal ist nicht für den AOM Planer freigegeben.",
                 ephemeral=True
@@ -73,6 +77,8 @@ class AOMPlaner(commands.Cog):
 
         self.events = load_events()
 
+        self.cleanup = AOMCleanup(self)
+
     async def cog_load(self):
 
         self.bot.add_view(
@@ -80,6 +86,12 @@ class AOMPlaner(commands.Cog):
         )
 
         register_event_views(self)
+
+        self.cleanup.start()
+
+    async def cog_unload(self):
+
+        self.cleanup.stop()
 
     def save_events(self):
 
@@ -110,6 +122,7 @@ class AOMPlaner(commands.Cog):
         channel = self.bot.get_channel(channel_id)
 
         if channel is None:
+
             channel = await self.bot.fetch_channel(
                 channel_id
             )
@@ -192,6 +205,7 @@ class AOMPlaner(commands.Cog):
                 )
 
                 if channel is None:
+
                     channel = await self.bot.fetch_channel(
                         event_data["channel_id"]
                     )
@@ -242,9 +256,11 @@ class AOMPlaner(commands.Cog):
                 del self.events[event_id]
 
                 try:
+
                     await message.delete()
 
                 except discord.HTTPException:
+
                     logger.exception(
                         "Nicht gespeicherte Veranstaltungsnachricht "
                         "konnte nicht entfernt werden."
@@ -386,14 +402,16 @@ class AOMPlaner(commands.Cog):
                     allowed_mentions=discord.AllowedMentions.none()
                 )
 
-            except discord.HTTPException:
+            except (discord.HTTPException, ValueError):
 
                 event_data["page"] = previous_page
 
                 try:
+
                     self.save_events()
 
                 except AOMStorageError:
+
                     logger.exception(
                         "Vorherige Seite konnte nicht gespeichert werden."
                     )
@@ -439,9 +457,7 @@ class AOMPlaner(commands.Cog):
 
                 try:
 
-                    await self.ensure_start_message(
-                        channel_id
-                    )
+                    await self.ensure_start_message(channel_id)
 
                 except discord.HTTPException:
 
@@ -459,6 +475,8 @@ class AOMPlaner(commands.Cog):
                 logger.info(
                     "AOM Planer vollständig initialisiert."
                 )
+
+                await self.cleanup.cleanup_expired_events()
 
 
 async def setup(bot):

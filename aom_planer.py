@@ -7,8 +7,9 @@ import discord
 from discord.ext import commands
 
 from aom_forms import AOMEventModal
-from aom_embeds import create_event_embed
-from aom_votes import open_date_vote
+from aom_embeds import create_event_layout
+from aom_votes import toggle_date_vote, toggle_wish_vote
+from aom_wishes import open_wish_modal
 
 
 logger = logging.getLogger(__name__)
@@ -26,11 +27,8 @@ class AOMStartView(discord.ui.View):
         style=discord.ButtonStyle.primary,
         custom_id="aom:create_event"
     )
-    async def create_event(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
+    async def create_event(self, interaction, button):
+
         if interaction.channel_id not in self.planer.channel_ids:
             await interaction.response.send_message(
                 "Dieser Kanal ist nicht für den AOM Planer freigegeben.",
@@ -40,34 +38,6 @@ class AOMStartView(discord.ui.View):
 
         await interaction.response.send_modal(
             AOMEventModal(self.planer.create_event)
-        )
-
-
-class AOMEventView(discord.ui.View):
-
-    def __init__(self, planer, event_id):
-        super().__init__(timeout=None)
-
-        self.planer = planer
-        self.event_id = event_id
-
-        date_button = discord.ui.Button(
-            label="Termin abstimmen",
-            emoji="📅",
-            style=discord.ButtonStyle.primary,
-            custom_id=f"aom:date_vote:{event_id}",
-            row=0
-        )
-
-        date_button.callback = self.date_vote
-
-        self.add_item(date_button)
-
-    async def date_vote(self, interaction):
-        await open_date_vote(
-            self.planer,
-            interaction,
-            self.event_id
         )
 
 
@@ -99,6 +69,7 @@ class AOMPlaner(commands.Cog):
         )
 
     def is_start_message(self, message):
+
         if message.author.id != self.bot.user.id:
             return False
 
@@ -110,6 +81,7 @@ class AOMPlaner(commands.Cog):
         )
 
     async def ensure_start_message(self, channel_id):
+
         channel = self.bot.get_channel(channel_id)
 
         if channel is None:
@@ -122,7 +94,9 @@ class AOMPlaner(commands.Cog):
             return
 
         async for message in channel.history(limit=None):
+
             if self.is_start_message(message):
+
                 await message.edit(
                     embed=self.create_start_embed(),
                     view=AOMStartView(self)
@@ -165,6 +139,7 @@ class AOMPlaner(commands.Cog):
         event_id = uuid.uuid4().hex
 
         event_data["event_id"] = event_id
+        event_data["page"] = 0
 
         event_data["date_votes"] = {
             date: []
@@ -195,15 +170,17 @@ class AOMPlaner(commands.Cog):
                     )
                     return
 
-                embed = create_event_embed(event_data)
+                layout = create_event_layout(
+                    self,
+                    event_data
+                )
 
                 message = await channel.send(
-                    embed=embed,
-                    view=AOMEventView(self, event_id),
+                    view=layout,
                     allowed_mentions=discord.AllowedMentions.none()
                 )
 
-            except discord.HTTPException:
+            except (discord.HTTPException, ValueError):
                 logger.exception(
                     "Veranstaltung konnte nicht veröffentlicht werden."
                 )
@@ -227,15 +204,113 @@ class AOMPlaner(commands.Cog):
             event_id
         )
 
-        await interaction.edit_original_response(
-            content=(
-                "✅ Deine Veranstaltung wurde erfolgreich erstellt.\n\n"
-                f"[Zur Veranstaltung]({message.jump_url})"
+        try:
+            await interaction.delete_original_response()
+
+        except discord.HTTPException:
+            logger.warning(
+                "Temporäre Antwort konnte nicht entfernt werden."
             )
+
+    async def toggle_date_vote(
+        self,
+        interaction,
+        event_id,
+        date
+    ):
+        await toggle_date_vote(
+            self,
+            interaction,
+            event_id,
+            date
         )
+
+    async def toggle_wish_vote(
+        self,
+        interaction,
+        event_id,
+        category,
+        wish_id
+    ):
+        await toggle_wish_vote(
+            self,
+            interaction,
+            event_id,
+            category,
+            wish_id
+        )
+
+    async def open_wish_modal(
+        self,
+        interaction,
+        event_id,
+        category
+    ):
+        await open_wish_modal(
+            self,
+            interaction,
+            event_id,
+            category
+        )
+
+    async def change_event_page(
+        self,
+        interaction,
+        event_id,
+        page
+    ):
+
+        await interaction.response.defer()
+
+        async with self.event_lock:
+
+            event_data = self.events.get(event_id)
+
+            if event_data is None:
+                await interaction.followup.send(
+                    "Diese Veranstaltung existiert nicht mehr.",
+                    ephemeral=True
+                )
+                return
+
+            if (
+                interaction.channel_id != event_data["channel_id"]
+                or interaction.message is None
+                or interaction.message.id != event_data["message_id"]
+            ):
+                await interaction.followup.send(
+                    "Diese Veranstaltung ist ungültig.",
+                    ephemeral=True
+                )
+                return
+
+            try:
+                layout = create_event_layout(
+                    self,
+                    event_data,
+                    page=page
+                )
+
+                await interaction.message.edit(
+                    view=layout,
+                    allowed_mentions=discord.AllowedMentions.none()
+                )
+
+                event_data["page"] = layout.page
+
+            except (discord.HTTPException, ValueError):
+                logger.exception(
+                    "Veranstaltungsseite konnte nicht gewechselt werden."
+                )
+
+                await interaction.followup.send(
+                    "Die Seite konnte nicht gewechselt werden.",
+                    ephemeral=True
+                )
 
     @commands.Cog.listener()
     async def on_ready(self):
+
         async with self.start_lock:
 
             if not self.channel_ids:
@@ -245,12 +320,14 @@ class AOMPlaner(commands.Cog):
                 return
 
             for channel_id in self.channel_ids:
+
                 try:
                     await self.ensure_start_message(channel_id)
 
                 except discord.HTTPException:
                     logger.exception(
-                        "Fehler im Kanal %s", channel_id
+                        "Fehler im Kanal %s",
+                        channel_id
                     )
 
 

@@ -1,7 +1,9 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import discord
+
+from aom_cleanup import get_expiration_date
 
 
 BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
@@ -33,14 +35,9 @@ def format_date(date_string):
 
 def get_deletion_date(event_data):
 
-    latest_date = max(
-        datetime.strptime(date, "%d.%m.%Y")
-        for date in event_data["dates"]
-    )
-
-    return (
-        latest_date + timedelta(days=3)
-    ).replace(tzinfo=BERLIN_TIMEZONE)
+    return get_expiration_date(
+        event_data
+    ).astimezone(BERLIN_TIMEZONE)
 
 
 class AOMEventLayout(discord.ui.LayoutView):

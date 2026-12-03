@@ -423,8 +423,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         google_url = event.get("google_maps")
         apple_url = event.get("apple_maps")
 
-        # Alle drei Buttons links untereinander.
-
         if google_url:
 
             google_button = discord.ui.Button(
@@ -496,9 +494,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.event_data["dates"],
             key=date_sort_key
         )
-
-        # Hauptüberschrift und Termine sind getrennt,
-        # damit der Abstand zuverlässig dargestellt wird.
 
         self.add_text(
             "\u200b\n"
@@ -633,7 +628,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # UHRZEIT, ORT UND TEILNAHME
+    # ORT, UHRZEIT UND TEILNAHME
     # ========================================================
 
     def build_attendance(self):
@@ -647,14 +642,23 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.event_data["location"]
         )
 
-        # Uhrzeit und Ort etwas größer.
-        # Beide Angaben stehen näher beieinander.
+        # Ort steht jetzt über der Uhrzeit.
+        #
+        # Kein zusätzlicher Leerraum oberhalb,
+        # damit beide Angaben näher an der
+        # Terminauswahl stehen.
+        #
+        # Nur die Bezeichnungen sind fett.
+        # Die eingegebenen Werte bleiben normal groß.
+        #
+        # Der zusätzliche Abstand zur Teilnahme
+        # gleicht die Verschiebung nach oben aus.
 
         self.add_text(
-            "\u200b\n"
-            + f"### 🕒 Uhrzeit: {event_time}\n"
-            + f"### 📍 Ort: {location}"
-            + LARGE_SPACE
+            f"**📍 Ort:** {location}"
+            + SMALL_SPACE
+            + f"**🕒 Uhrzeit:** {event_time}"
+            + EXTRA_LARGE_SPACE
             + "# 👥 Teilnahme"
         )
 
@@ -740,19 +744,18 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_wishes(self):
 
-        # Großer fester Abstand zur Teilnahme.
+        # Der Abstand zur Teilnahme bleibt erhalten.
+        #
+        # Der Abstand unter der Überschrift
+        # wird reduziert, damit sie näher
+        # am Alkoholbutton steht.
 
         self.add_text(
             "\u200b\n\u200b\n\u200b\n"
             "# 🛒 Was wird benötigt?"
-            + MEDIUM_SPACE
-            + "\u200b"
         )
 
         for index, category in enumerate(WISH_CATEGORIES):
-
-            # Fester Abstand zwischen den Kategorien.
-            # Unabhängig von der Anzahl der Wünsche.
 
             if index > 0:
 
@@ -772,9 +775,6 @@ class AOMEventLayout(discord.ui.LayoutView):
                 wish.get("votes", [])
             )
         )
-
-        # Die Kategorieüberschrift ist jetzt
-        # selbst der grüne Button.
 
         add_button = discord.ui.Button(
             label=f"+ {WISH_CATEGORIES[category]}",
@@ -827,14 +827,13 @@ class AOMEventLayout(discord.ui.LayoutView):
                     )
                 )
 
-        # Fester Abstand unter dem Kategoriebutton.
-        #
-        # Mehr Platz zwischen einzelnen Wünschen.
-        #
-        # Kein zusätzlicher Leerraum nach dem
-        # letzten Wunsch vor dem Dropdown.
-
         if lines:
+
+            # Befüllte Kategorien behalten
+            # exakt ihre bisherige Darstellung.
+            #
+            # Kein zusätzlicher Abstand zwischen
+            # letztem Wunsch und Auswahlfeld.
 
             self.add_text(
                 "\u200b\n"
@@ -843,10 +842,27 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         else:
 
-            self.add_text(
+            # Bei leeren Kategorien wird unterhalb
+            # des Hinweises zusätzlicher Platz erzeugt.
+            #
+            # Dadurch steht der nächste grüne
+            # Kategoriebutton weiter entfernt.
+            #
+            # Es werden keine zusätzlichen
+            # Discord-Komponenten benötigt.
+
+            empty_content = (
                 "\u200b\n"
                 "*Noch keine Wünsche vorhanden.*"
             )
+
+            if category != "other":
+
+                empty_content += (
+                    "\n\u200b\n\u200b"
+                )
+
+            self.add_text(empty_content)
 
         if sorted_wishes:
 
@@ -904,9 +920,6 @@ class AOMEventLayout(discord.ui.LayoutView):
     # ========================================================
 
     def build_management(self):
-
-        # Großer Abstand zwischen dem letzten
-        # Wunschbereich und den Verwaltungsbuttons.
 
         self.add_space(large=True)
 
@@ -1053,9 +1066,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         creator_id = self.event_data["creator_id"]
-
-        # Direkt unter den Verwaltungsbuttons.
-        # Ersteller steht ganz unten.
 
         self.add_text(
             "-# Automatische Löschung: "

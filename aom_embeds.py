@@ -367,8 +367,6 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         self.build_attendance()
 
-        self.build_thread()
-
         self.build_wishes()
 
         self.build_management()
@@ -502,7 +500,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # ORT UND TERMINABSTIMMUNG
+    # ORT, CHAT UND TERMINABSTIMMUNG
     # ========================================================
 
     def build_dates(self):
@@ -516,11 +514,33 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.event_data["location"]
         )
 
-        self.add_text(
-            f"**Ort:** {location}"
-            + LARGE_SPACE
-            + "# 📅 Terminabstimmung"
+        thread_url = get_thread_url(
+            self.event_data
         )
+
+        if thread_url:
+
+            self.add_text(
+                f"**Ort:** {location}"
+                + EXTRA_LARGE_SPACE
+                + "\u200b"
+            )
+
+            self.build_thread()
+
+            self.add_text(
+                "\u200b"
+                + EXTRA_LARGE_SPACE
+                + "# 📅 Terminabstimmung"
+            )
+
+        else:
+
+            self.add_text(
+                f"**Ort:** {location}"
+                + LARGE_SPACE
+                + "# 📅 Terminabstimmung"
+            )
 
         if not dates:
 
@@ -747,7 +767,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # VERLINKUNG ZUM VERANSTALTUNGSTHREAD
+    # VERLINKUNG ZUM VERANSTALTUNGSCHAT
     # ========================================================
 
     def build_thread(self):
@@ -761,7 +781,7 @@ class AOMEventLayout(discord.ui.LayoutView):
             return
 
         thread_button = discord.ui.Button(
-            label="Thread öffnen",
+            label="Chat",
             emoji="💬",
             style=discord.ButtonStyle.link,
             url=thread_url

@@ -101,6 +101,8 @@ class AOMPlaner(commands.Cog):
 
         self.events = load_events()
 
+        self.location_prompts = {}
+
         self.cleanup = AOMCleanup(self)
 
     async def cog_load(self):
@@ -525,3 +527,4 @@ async def setup(bot):
     await bot.add_cog(
         AOMPlaner(bot)
     )
+

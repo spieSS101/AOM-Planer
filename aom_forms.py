@@ -276,6 +276,10 @@ class AOMEventModal(discord.ui.Modal):
             self.processing = False
 
 
+# ============================================================
+# PRIVATE STANDORTABFRAGE
+# ============================================================
+
 class AOMLocationView(discord.ui.View):
 
     def __init__(
@@ -294,6 +298,8 @@ class AOMLocationView(discord.ui.View):
         self.creator_id = creator_id
         self.channel_id = channel_id
         self.prompt_interaction = prompt_interaction
+
+        self.prompt_message = None
 
         self.completed = False
         self.processing = False
@@ -323,24 +329,57 @@ class AOMLocationView(discord.ui.View):
 
     async def on_timeout(self):
 
-        await self.remove_prompt()
+        await self.finish()
 
     async def remove_prompt(self):
 
+        if self.prompt_message is None:
+
+            return
+
         try:
 
-            await self.prompt_interaction.delete_original_response()
+            await self.prompt_interaction.followup.delete_message(
+                self.prompt_message.id
+            )
 
         except discord.NotFound:
 
-            pass
+            self.prompt_message = None
 
         except discord.HTTPException:
 
             logger.warning(
                 "Private Standortabfrage konnte "
-                "nicht entfernt werden."
+                "nicht entfernt werden | Event: %s",
+                self.event_id
             )
+
+            # Falls die Nachricht nicht gelöscht werden kann,
+            # werden zumindest ihre Buttons entfernt.
+
+            try:
+
+                await self.prompt_interaction.followup.edit_message(
+                    self.prompt_message.id,
+                    content=(
+                        "Diese Standortabfrage "
+                        "ist nicht mehr verfügbar."
+                    ),
+                    view=None
+                )
+
+            except discord.HTTPException:
+
+                logger.warning(
+                    "Private Standortabfrage konnte "
+                    "nicht deaktiviert werden | Event: %s",
+                    self.event_id
+                )
+
+        else:
+
+            self.prompt_message = None
 
     async def finish(self):
 
@@ -349,6 +388,19 @@ class AOMLocationView(discord.ui.View):
         self.stop()
 
         await self.remove_prompt()
+
+        prompts = getattr(
+            self.planer,
+            "location_prompts",
+            {}
+        )
+
+        if prompts.get(self.event_id) is self:
+
+            prompts.pop(
+                self.event_id,
+                None
+            )
 
     @discord.ui.button(
         label="Link hinzufügen",
@@ -466,46 +518,133 @@ class AOMLocationView(discord.ui.View):
             self.processing = False
 
 
+# ============================================================
+# ZENTRALE VERWALTUNG DER STANDORTABFRAGEN
+# ============================================================
+
+async def close_location_prompt(
+    planer,
+    event_id
+):
+
+    prompts = getattr(
+        planer,
+        "location_prompts",
+        {}
+    )
+
+    view = prompts.get(event_id)
+
+    if view is None:
+
+        return
+
+    await view.finish()
+
+
 async def show_location_prompt(
     planer,
     interaction,
     event_id
 ):
 
-    view = AOMLocationView(
-        planer=planer,
-        event_id=event_id,
-        creator_id=interaction.user.id,
-        channel_id=interaction.channel_id,
-        prompt_interaction=interaction
+    # Eine eventuell bereits vorhandene Nachfrage
+    # für dieselbe Veranstaltung wird zuerst geschlossen.
+
+    await close_location_prompt(
+        planer,
+        event_id
     )
+
+    # Die ursprüngliche Formularantwort wird entfernt.
+    # Dadurch wird die neue Nachfrage nicht an der
+    # ursprünglichen Position im Chat angezeigt.
 
     try:
 
-        await interaction.edit_original_response(
-            content=(
-                "**📍 Möchtest du einen Standortlink hinzufügen?**"
-                "\n\n"
-                "Du kannst einen Link von **Google Maps** "
-                "oder **Apple Karten** einfügen. "
-                "Der Link für den jeweils anderen "
-                "Kartendienst wird automatisch erstellt."
-                "\n\n"
-                "Alternativ kannst du den Standortlink "
-                "auch nachträglich hinzufügen."
-            ),
-            view=view
-        )
+        await interaction.delete_original_response()
 
-        return True
+    except discord.NotFound:
+
+        pass
 
     except discord.HTTPException:
 
-        view.stop()
-
-        logger.exception(
-            "Private Standortabfrage konnte "
-            "nicht angezeigt werden."
+        logger.warning(
+            "Ursprüngliche Formularantwort konnte "
+            "nicht entfernt werden | Event: %s",
+            event_id
         )
 
         return False
+
+    async with planer.event_lock:
+
+        event_data = planer.events.get(event_id)
+
+        if (
+            event_data is None
+            or event_data.get("location_url")
+            or event_data["creator_id"] != interaction.user.id
+            or event_data["channel_id"] != interaction.channel_id
+            or interaction.channel_id not in planer.channel_ids
+        ):
+
+            return False
+
+        view = AOMLocationView(
+            planer=planer,
+            event_id=event_id,
+            creator_id=interaction.user.id,
+            channel_id=interaction.channel_id,
+            prompt_interaction=interaction
+        )
+
+        try:
+
+            # Neue private Nachricht statt Bearbeitung
+            # der ursprünglichen Formularantwort.
+
+            view.prompt_message = await interaction.followup.send(
+                content=(
+                    "**📍 Möchtest du einen Standortlink hinzufügen?**"
+                    "\n\n"
+                    "Du kannst einen Link von **Google Maps** "
+                    "oder **Apple Karten** einfügen. "
+                    "Der Link für den jeweils anderen "
+                    "Kartendienst wird automatisch erstellt."
+                    "\n\n"
+                    "Alternativ kannst du den Standortlink "
+                    "auch nachträglich hinzufügen."
+                ),
+                view=view,
+                ephemeral=True,
+                wait=True,
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
+            )
+
+            # Die konkrete private Nachricht wird über
+            # die Event-ID zentral registriert.
+
+            planer.location_prompts[event_id] = view
+
+            logger.info(
+                "Private Standortabfrage erstellt | Event: %s",
+                event_id
+            )
+
+            return True
+
+        except discord.HTTPException:
+
+            view.stop()
+
+            logger.exception(
+                "Private Standortabfrage konnte "
+                "nicht angezeigt werden | Event: %s",
+                event_id
+            )
+
+            return False

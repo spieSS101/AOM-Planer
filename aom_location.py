@@ -1,12 +1,17 @@
 import re
 import math
+import asyncio
 import logging
 
 from urllib.parse import (
     urlsplit,
+    urlunsplit,
     parse_qs,
     unquote,
-    urljoin
+    unquote_plus,
+    urljoin,
+    urlencode,
+    quote
 )
 
 import aiohttp
@@ -15,7 +20,7 @@ import aiohttp
 logger = logging.getLogger(__name__)
 
 
-ALLOWED_HOSTS = {
+GOOGLE_HOSTS = {
     "maps.app.goo.gl",
     "goo.gl",
     "google.com",
@@ -23,9 +28,17 @@ ALLOWED_HOSTS = {
     "maps.google.com",
     "google.de",
     "www.google.de",
-    "maps.google.de",
-    "maps.apple.com"
+    "maps.google.de"
 }
+
+
+APPLE_HOSTS = {
+    "maps.apple.com",
+    "apple.co"
+}
+
+
+ALLOWED_HOSTS = GOOGLE_HOSTS | APPLE_HOSTS
 
 
 HEADERS = {
@@ -69,6 +82,42 @@ def validate_url(url):
         )
 
 
+def normalize_redirect(url):
+
+    parsed = urlsplit(url)
+
+    if (
+        parsed.scheme == "http"
+        and parsed.hostname in ALLOWED_HOSTS
+        and parsed.port in (None, 80)
+    ):
+
+        url = urlunsplit((
+            "https",
+            parsed.hostname,
+            parsed.path,
+            parsed.query,
+            parsed.fragment
+        ))
+
+    return url.replace(" ", "%20")
+
+
+def get_provider(url):
+
+    hostname = urlsplit(url).hostname
+
+    if hostname in GOOGLE_HOSTS:
+
+        return "google"
+
+    if hostname in APPLE_HOSTS:
+
+        return "apple"
+
+    return None
+
+
 def validate_coordinates(lat, lon):
 
     try:
@@ -95,9 +144,9 @@ def validate_coordinates(lat, lon):
 def parse_coordinate_pair(value):
 
     match = re.fullmatch(
-        r"\s*(-?\d+(?:\.\d+)?)"
+        r"\s*([+-]?\d+(?:\.\d+)?)"
         r"\s*,\s*"
-        r"(-?\d+(?:\.\d+)?)\s*",
+        r"([+-]?\d+(?:\.\d+)?)\s*",
         value
     )
 
@@ -111,7 +160,7 @@ def parse_coordinate_pair(value):
     return None
 
 
-def extract_coordinates(url):
+def extract_google_coordinates(url):
 
     parsed = urlsplit(url)
 
@@ -119,93 +168,255 @@ def extract_coordinates(url):
 
     params = parse_qs(parsed.query)
 
-    if parsed.hostname == "maps.apple.com":
+    path = unquote(parsed.path)
 
-        for key in (
-            "coordinate",
-            "destination",
-            "daddr",
-            "q",
-            "query"
-        ):
+    # Tatsächliche Zielkoordinaten
+    # eines Google-Maps-Standorts.
 
-            for value in params.get(key, []):
+    if (
+        "/maps/place/" in path
+        or "/maps/search/" in path
+    ):
 
-                coordinates = parse_coordinate_pair(value)
-
-                if coordinates:
-
-                    return coordinates
-
-        if (
-            params.get("q")
-            or params.get("name")
-        ):
-
-            for value in params.get("ll", []):
-
-                coordinates = parse_coordinate_pair(value)
-
-                if coordinates:
-
-                    return coordinates
-
-    else:
-
-        if "/maps/place/" in parsed.path:
-
-            matches = re.findall(
-                r"!3d(-?\d+(?:\.\d+)?)"
-                r"!4d(-?\d+(?:\.\d+)?)",
-                decoded
-            )
-
-            valid_matches = set()
-
-            for lat, lon in matches:
-
-                coordinates = validate_coordinates(
-                    lat,
-                    lon
-                )
-
-                if coordinates:
-
-                    valid_matches.add(coordinates)
-
-            if len(valid_matches) == 1:
-
-                return next(iter(valid_matches))
-
-        for key in (
-            "destination",
-            "daddr",
-            "query",
-            "q"
-        ):
-
-            for value in params.get(key, []):
-
-                coordinates = parse_coordinate_pair(value)
-
-                if coordinates:
-
-                    return coordinates
-
-        match = re.search(
-            r"/maps/(?:place|search)/([^/]+)",
-            unquote(parsed.path)
+        matches = re.findall(
+            r"!3d([+-]?\d+(?:\.\d+)?)"
+            r"!4d([+-]?\d+(?:\.\d+)?)",
+            decoded
         )
 
-        if match:
+        valid_matches = set()
 
-            coordinates = parse_coordinate_pair(
-                match.group(1)
+        for lat, lon in matches:
+
+            coordinates = validate_coordinates(
+                lat,
+                lon
+            )
+
+            if coordinates:
+
+                valid_matches.add(coordinates)
+
+        if len(valid_matches) == 1:
+
+            return next(iter(valid_matches))
+
+    # Explizite Zielkoordinaten
+    # innerhalb der URL-Parameter.
+
+    for key in (
+        "destination",
+        "daddr",
+        "query",
+        "q"
+    ):
+
+        for value in params.get(key, []):
+
+            coordinates = parse_coordinate_pair(value)
+
+            if coordinates:
+
+                return coordinates
+
+    # Koordinaten direkt im Standortpfad.
+
+    match = re.search(
+        r"/maps/(?:place|search)/([^/]+)",
+        path
+    )
+
+    if match:
+
+        coordinates = parse_coordinate_pair(
+            match.group(1)
+        )
+
+        if coordinates:
+
+            return coordinates
+
+    # Keine @-Koordinaten verwenden.
+    # Diese können nur den Kartenausschnitt angeben.
+
+    return None
+
+
+def extract_apple_coordinates(url):
+
+    parsed = urlsplit(url)
+
+    params = parse_qs(parsed.query)
+
+    # Explizite Standort- und Zielkoordinaten.
+
+    for key in (
+        "coordinate",
+        "destination",
+        "daddr",
+        "q",
+        "query",
+        "near"
+    ):
+
+        if key == "near":
+            continue
+
+        for value in params.get(key, []):
+
+            coordinates = parse_coordinate_pair(value)
+
+            if coordinates:
+
+                return coordinates
+
+    # Separat angegebene Koordinaten.
+
+    for lat_key, lon_key in (
+        ("latitude", "longitude"),
+        ("lat", "lon"),
+        ("lat", "lng")
+    ):
+
+        latitude = params.get(lat_key, [])
+
+        longitude = params.get(lon_key, [])
+
+        if latitude and longitude:
+
+            coordinates = validate_coordinates(
+                latitude[0],
+                longitude[0]
             )
 
             if coordinates:
 
                 return coordinates
+
+    # Markierte Standorte mit Bezeichnung.
+
+    if (
+        params.get("q")
+        or params.get("name")
+        or params.get("address")
+        or params.get("auid")
+        or params.get("place-id")
+    ):
+
+        for value in params.get("ll", []):
+
+            coordinates = parse_coordinate_pair(value)
+
+            if coordinates:
+
+                return coordinates
+
+    # center und sll werden nicht verwendet,
+    # da sie nur einen Kartenausschnitt
+    # oder Suchbereich beschreiben können.
+
+    return None
+
+
+def extract_coordinates(url):
+
+    provider = get_provider(url)
+
+    if provider == "google":
+
+        return extract_google_coordinates(url)
+
+    if provider == "apple":
+
+        return extract_apple_coordinates(url)
+
+    return None
+
+
+def extract_location_name(url):
+
+    parsed = urlsplit(url)
+
+    params = parse_qs(parsed.query)
+
+    provider = get_provider(url)
+
+    if provider == "apple":
+
+        keys = (
+            "destination",
+            "daddr",
+            "address",
+            "query",
+            "q",
+            "name"
+        )
+
+    elif provider == "google":
+
+        keys = (
+            "destination",
+            "daddr",
+            "query",
+            "q",
+            "address"
+        )
+
+    else:
+
+        return None
+
+    for key in keys:
+
+        for value in params.get(key, []):
+
+            value = value.strip()
+
+            if not value:
+
+                continue
+
+            if value.lower() in (
+                "treffpunkt",
+                "dropped pin",
+                "markierter standort",
+                "markierte position",
+                "current location",
+                "my location"
+            ):
+
+                continue
+
+            if value.startswith(("http://", "https://")):
+
+                continue
+
+            if parse_coordinate_pair(value):
+
+                continue
+
+            return value[:500]
+
+    if provider == "google":
+
+        match = re.search(
+            r"/maps/(?:place|search)/([^/]+)",
+            parsed.path
+        )
+
+        if match:
+
+            name = unquote_plus(
+                match.group(1)
+            ).strip()
+
+            if (
+                name
+                and not name.startswith("@")
+                and not parse_coordinate_pair(name)
+            ):
+
+                return name[:500]
 
     return None
 
@@ -213,7 +424,7 @@ def extract_coordinates(url):
 async def resolve_url(url):
 
     timeout = aiohttp.ClientTimeout(
-        total=15
+        total=10
     )
 
     visited = set()
@@ -276,6 +487,10 @@ async def resolve_url(url):
                         target
                     )
 
+                    target_url = normalize_redirect(
+                        target_url
+                    )
+
                     try:
 
                         validate_url(target_url)
@@ -289,8 +504,7 @@ async def resolve_url(url):
 
                         raise LocationError(
                             "Der Kartendienst hat auf eine "
-                            "nicht unterstützte Adresse weitergeleitet. "
-                            "Bitte verwende einen anderen Standortlink."
+                            "nicht unterstützte Adresse weitergeleitet."
                         )
 
                     coordinates = extract_coordinates(
@@ -308,8 +522,8 @@ async def resolve_url(url):
                 if response.status >= 400:
 
                     raise LocationError(
-                        "Der Standortlink konnte nicht "
-                        "geöffnet werden."
+                        "Der Standortlink konnte "
+                        "nicht geöffnet werden."
                     )
 
                 return str(response.url)
@@ -320,61 +534,175 @@ async def resolve_url(url):
     )
 
 
+def build_google_link(lat, lon):
+
+    return (
+        "https://www.google.com/maps/search/?"
+        + urlencode({
+            "api": "1",
+            "query": f"{lat},{lon}"
+        })
+    )
+
+
+def build_apple_link(lat, lon):
+
+    return (
+        "https://maps.apple.com/?"
+        + urlencode({
+            "ll": f"{lat},{lon}",
+            "q": "Treffpunkt"
+        })
+    )
+
+
+def build_google_search(name):
+
+    return (
+        "https://www.google.com/maps/search/?"
+        + urlencode({
+            "api": "1",
+            "query": name
+        })
+    )
+
+
+def build_apple_search(name):
+
+    return (
+        "https://maps.apple.com/?"
+        + urlencode({
+            "q": name
+        })
+    )
+
+
+def safe_display_url(url):
+
+    return quote(
+        url,
+        safe=":/?&=%+#@!$,;~-._"
+    )
+
+
 async def convert_location_url(url):
 
     url = url.strip()
 
     validate_url(url)
 
+    original_url = url
+
+    provider = get_provider(url)
+
     coordinates = extract_coordinates(url)
+
+    location_name = extract_location_name(url)
+
+    resolved_url = url
 
     if coordinates is None:
 
         try:
 
-            resolved_url = await resolve_url(url)
-
-        except (aiohttp.ClientError, TimeoutError):
-
-            logger.exception(
-                "Standortlink konnte nicht aufgelöst werden."
+            resolved_url = await asyncio.wait_for(
+                resolve_url(url),
+                timeout=20
             )
 
-            raise LocationError(
-                "Der Standortlink konnte momentan "
-                "nicht aufgelöst werden. "
-                "Bitte versuche es erneut."
+            coordinates = extract_coordinates(
+                resolved_url
             )
 
-        coordinates = extract_coordinates(
-            resolved_url
+            location_name = (
+                extract_location_name(resolved_url)
+                or location_name
+            )
+
+        except (
+            aiohttp.ClientError,
+            TimeoutError,
+            LocationError
+        ) as error:
+
+            logger.warning(
+                "Standort konnte nicht vollständig "
+                "aufgelöst werden | Fehler: %s",
+                type(error).__name__
+            )
+
+            if not location_name:
+
+                raise LocationError(
+                    "Der Standortlink konnte nicht "
+                    "eindeutig aufgelöst werden. "
+                    "Bitte teile einen anderen Kartenlink."
+                ) from error
+
+    if coordinates:
+
+        lat, lon = coordinates
+
+        google_maps = build_google_link(
+            lat,
+            lon
         )
 
-    if coordinates is None:
+        apple_maps = build_apple_link(
+            lat,
+            lon
+        )
+
+        logger.info(
+            "Standort mit Koordinaten verarbeitet."
+        )
+
+    elif location_name:
+
+        lat = None
+
+        lon = None
+
+        google_maps = build_google_search(
+            location_name
+        )
+
+        apple_maps = build_apple_search(
+            location_name
+        )
+
+        logger.info(
+            "Standort anhand einer Bezeichnung verarbeitet."
+        )
+
+    else:
 
         raise LocationError(
             "Der genaue Standort konnte nicht "
             "eindeutig ermittelt werden. "
-            "Bitte teile einen markierten Standort "
-            "aus Google Maps oder Apple Karten."
+            "Bitte teile eine Adresse, einen Geschäftsstandort "
+            "oder einen markierten Standort."
         )
 
-    lat, lon = coordinates
+    # Der ursprünglich geteilte Link bleibt
+    # beim jeweiligen Kartendienst erhalten.
 
-    logger.info(
-        "Standort erfolgreich verarbeitet."
-    )
+    if provider == "google":
+
+        google_maps = safe_display_url(
+            original_url
+        )
+
+    elif provider == "apple":
+
+        apple_maps = safe_display_url(
+            original_url
+        )
 
     return {
         "latitude": lat,
         "longitude": lon,
-        "original_url": url,
-        "google_maps": (
-            "https://www.google.com/maps/search/"
-            f"?api=1&query={lat},{lon}"
-        ),
-        "apple_maps": (
-            "https://maps.apple.com/"
-            f"?ll={lat},{lon}&q=Treffpunkt"
-        )
+        "original_url": original_url,
+        "google_maps": google_maps,
+        "apple_maps": apple_maps
     }

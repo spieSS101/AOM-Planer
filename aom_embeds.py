@@ -405,15 +405,28 @@ class AOMEventLayout(discord.ui.LayoutView):
             event["description"]
         )
 
+        # Beschreibung eine Schriftstufe größer.
+        # Mehrzeilige Beschreibungen werden ebenfalls
+        # vollständig in dieser Größe dargestellt.
+
+        description_lines = [
+            f"### {line}" if line.strip() else "\u200b"
+            for line in description.splitlines()
+        ]
+
+        formatted_description = "\n".join(
+            description_lines
+        )
+
         self.add_text(
             f"# {name}"
             + SMALL_SPACE
-            + description
+            + formatted_description
             + "\n\u200b"
         )
 
     # ========================================================
-    # KARTENLINKS UND STANDORTBEARBEITUNG
+    # KARTENLINKS, STANDORTBEARBEITUNG UND ORT
     # ========================================================
 
     def build_location(self):
@@ -451,13 +464,14 @@ class AOMEventLayout(discord.ui.LayoutView):
                 )
             )
 
+        # Standortbutton ohne Pin-Emoji.
+
         location_button = discord.ui.Button(
             label=(
                 "Standort bearbeiten"
                 if event.get("location_url")
                 else "Standortlink hinzufügen"
             ),
-            emoji="📍",
             style=discord.ButtonStyle.secondary,
             custom_id=(
                 f"aom:location:edit:{self.event_id}"
@@ -485,7 +499,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # TERMINABSTIMMUNG
+    # ORT UND TERMINABSTIMMUNG
     # ========================================================
 
     def build_dates(self):
@@ -495,9 +509,19 @@ class AOMEventLayout(discord.ui.LayoutView):
             key=date_sort_key
         )
 
+        location = discord.utils.escape_markdown(
+            self.event_data["location"]
+        )
+
+        # Ort direkt unter dem Standortbutton.
+        # Zusammen mit der Terminüberschrift in
+        # einer Textkomponente, um das Komponentenlimit
+        # nicht zu erhöhen.
+
         self.add_text(
-            "\u200b\n"
-            "# 📅 Terminabstimmung"
+            f"**Ort:** {location}"
+            + LARGE_SPACE
+            + "# 📅 Terminabstimmung"
         )
 
         if not dates:
@@ -628,7 +652,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # ORT, UHRZEIT UND TEILNAHME
+    # UHRZEIT UND TEILNAHME
     # ========================================================
 
     def build_attendance(self):
@@ -638,26 +662,11 @@ class AOMEventLayout(discord.ui.LayoutView):
             or "Noch nicht festgelegt"
         )
 
-        location = discord.utils.escape_markdown(
-            self.event_data["location"]
-        )
-
-        # Ort steht jetzt über der Uhrzeit.
-        #
-        # Kein zusätzlicher Leerraum oberhalb,
-        # damit beide Angaben näher an der
-        # Terminauswahl stehen.
-        #
-        # Nur die Bezeichnungen sind fett.
-        # Die eingegebenen Werte bleiben normal groß.
-        #
-        # Der zusätzliche Abstand zur Teilnahme
-        # gleicht die Verschiebung nach oben aus.
+        # Ort wurde nach oben verschoben.
+        # Uhrzeit bleibt unter der Terminauswahl.
 
         self.add_text(
-            f"**📍 Ort:** {location}"
-            + SMALL_SPACE
-            + f"**🕒 Uhrzeit:** {event_time}"
+            f"**🕒 Uhrzeit:** {event_time}"
             + EXTRA_LARGE_SPACE
             + "# 👥 Teilnahme"
         )
@@ -744,15 +753,14 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_wishes(self):
 
-        # Der Abstand zur Teilnahme bleibt erhalten.
-        #
-        # Der Abstand unter der Überschrift
-        # wird reduziert, damit sie näher
-        # am Alkoholbutton steht.
+        # Abstand zur Teilnahme bleibt unverändert.
+        # Eine zusätzliche Leerzeile zwischen
+        # der Überschrift und dem Alkoholbutton.
 
         self.add_text(
             "\u200b\n\u200b\n\u200b\n"
             "# 🛒 Was wird benötigt?"
+            + "\n\u200b"
         )
 
         for index, category in enumerate(WISH_CATEGORIES):
@@ -829,27 +837,12 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         if lines:
 
-            # Befüllte Kategorien behalten
-            # exakt ihre bisherige Darstellung.
-            #
-            # Kein zusätzlicher Abstand zwischen
-            # letztem Wunsch und Auswahlfeld.
-
             self.add_text(
                 "\u200b\n"
                 + SMALL_SPACE.join(lines)
             )
 
         else:
-
-            # Bei leeren Kategorien wird unterhalb
-            # des Hinweises zusätzlicher Platz erzeugt.
-            #
-            # Dadurch steht der nächste grüne
-            # Kategoriebutton weiter entfernt.
-            #
-            # Es werden keine zusätzlichen
-            # Discord-Komponenten benötigt.
 
             empty_content = (
                 "\u200b\n"

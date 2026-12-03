@@ -124,20 +124,18 @@ class AOMPlaner(commands.Cog):
 
         save_events(self.events)
 
-    def create_start_embed(self):
+       def create_start_embed(self):
 
         return discord.Embed(
             title="AOM – Alcoholic Operations Management",
             description=(
-                "Moin, ich bin Alkfred, dein persönlicher "
-                "Freizeit- und Saufbeauftragter. "
-                "Hier planen wir gemeinsame Aktivitäten aller Art."
+                "Hier könnt ihr gemeinsame Aktivitäten planen, "
+                "Termine abstimmen und Wünsche äußern."
             ),
             color=discord.Color.dark_teal()
         )
 
     def is_start_message(self, message):
-
         if self.bot.user is None:
 
             return False

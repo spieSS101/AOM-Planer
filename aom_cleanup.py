@@ -7,6 +7,7 @@ import discord
 from discord.ext import tasks
 
 from aom_storage import AOMStorageError
+from aom_location_edit import delete_location_message
 
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,7 @@ class AOMCleanup:
     async def cleanup_expired_events(self):
 
         if not self.planer.initialized:
+
             return
 
         async with self.planer.event_lock:
@@ -149,6 +151,7 @@ class AOMCleanup:
                     )
 
                     if now < expiration_date:
+
                         continue
 
                     await self.delete_expired_event(
@@ -248,6 +251,40 @@ class AOMCleanup:
 
             return
 
+        # Zugehörige Standortnachricht entfernen
+
+        try:
+
+            await delete_location_message(
+                self.planer,
+                event_data
+            )
+
+        except discord.NotFound:
+
+            event_data.pop(
+                "location_message_id",
+                None
+            )
+
+        except (
+            discord.HTTPException,
+            ValueError
+        ):
+
+            logger.exception(
+                "Zugehörige Standortnachricht konnte "
+                "nicht gelöscht werden | Event: %s",
+                event_id
+            )
+
+            # Veranstaltung vorerst gespeichert lassen,
+            # damit die Löschung erneut versucht werden kann.
+
+            return
+
+        # Veranstaltung und zugehörige Daten entfernen
+
         del self.planer.events[event_id]
 
         try:
@@ -267,7 +304,8 @@ class AOMCleanup:
             return
 
         logger.info(
-            "Veranstaltung automatisch gelöscht: %s | ID: %s",
+            "Veranstaltung inklusive zugehöriger "
+            "Standortnachricht automatisch gelöscht: %s | ID: %s",
             event_data["name"],
             event_id
         )

@@ -1,4 +1,5 @@
 import logging
+from copy import deepcopy
 
 import discord
 
@@ -9,10 +10,11 @@ from aom_storage import AOMStorageError
 logger = logging.getLogger(__name__)
 
 
-async def toggle_attendance(
+async def update_attendance(
     planer,
     interaction,
-    event_id
+    event_id,
+    status
 ):
 
     await interaction.response.defer()
@@ -41,51 +43,84 @@ async def toggle_attendance(
             )
             return
 
+        if status not in ("attendees", "declined"):
+
+            await interaction.followup.send(
+                "Ungültiger Teilnahmestatus.",
+                ephemeral=True
+            )
+            return
+
+        previous_data = deepcopy(event_data)
+
         attendees = event_data.setdefault(
             "attendees", []
         )
 
-        previous_attendees = list(attendees)
-        previous_page = event_data.get("page", 0)
+        declined = event_data.setdefault(
+            "declined", []
+        )
 
         user_id = interaction.user.id
 
-        if user_id in attendees:
+        target = (
+            attendees
+            if status == "attendees"
+            else declined
+        )
 
-            attendees.remove(user_id)
+        already_selected = user_id in target
+
+        attendees[:] = [
+            voter for voter in attendees
+            if voter != user_id
+        ]
+
+        declined[:] = [
+            voter for voter in declined
+            if voter != user_id
+        ]
+
+        if already_selected:
 
             action = "zurückgezogen"
 
         else:
 
-            attendees.append(user_id)
+            target.append(user_id)
 
-            action = "abgegeben"
+            action = (
+                "zugesagt"
+                if status == "attendees"
+                else "abgesagt"
+            )
 
         try:
 
             layout = create_event_layout(
                 planer,
                 event_data,
-                page=previous_page
+                page=0
             )
 
-            event_data["page"] = layout.page
+            event_data["page"] = 0
 
             planer.save_events()
 
         except (AOMStorageError, ValueError):
 
-            attendees[:] = previous_attendees
+            event_data.clear()
 
-            event_data["page"] = previous_page
+            event_data.update(
+                previous_data
+            )
 
             logger.exception(
-                "Teilnahmezusage konnte nicht gespeichert werden."
+                "Teilnahmestatus konnte nicht gespeichert werden."
             )
 
             await interaction.followup.send(
-                "Deine Teilnahme konnte nicht gespeichert werden.",
+                "Deine Änderung konnte nicht gespeichert werden.",
                 ephemeral=True
             )
             return
@@ -94,7 +129,9 @@ async def toggle_attendance(
 
             await interaction.message.edit(
                 view=layout,
-                allowed_mentions=discord.AllowedMentions.none()
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
             )
 
         except (discord.HTTPException, ValueError):
@@ -112,11 +149,81 @@ async def toggle_attendance(
             return
 
         logger.info(
-            "Teilnahmezusage %s | Event: %s | Nutzer: %s",
+            "Teilnahme aktualisiert | "
+            "Aktion: %s | "
+            "Event: %s | "
+            "Nutzer: %s",
             action,
             event_id,
             user_id
         )
+
+
+async def toggle_attendance(
+    planer,
+    interaction,
+    event_id
+):
+
+    await update_attendance(
+        planer,
+        interaction,
+        event_id,
+        status="attendees"
+    )
+
+
+async def toggle_decline(
+    planer,
+    interaction,
+    event_id
+):
+
+    await update_attendance(
+        planer,
+        interaction,
+        event_id,
+        status="declined"
+    )
+
+
+def build_participant_chunks(
+    heading,
+    users,
+    empty_message
+):
+
+    chunks = []
+
+    content = (
+        f"## {heading} ({len(users)})\n\n"
+    )
+
+    if not users:
+
+        return [
+            content + empty_message
+        ]
+
+    for user_id in users:
+
+        line = f"• <@{user_id}>\n"
+
+        if len(content) + len(line) > 1900:
+
+            chunks.append(content)
+
+            content = (
+                f"## {heading} – Fortsetzung\n\n"
+            )
+
+        content += line
+
+    if content:
+
+        chunks.append(content)
+
+    return chunks
 
 
 async def show_attendees(
@@ -137,7 +244,9 @@ async def show_attendees(
         if event_data is None:
 
             await interaction.edit_original_response(
-                content="Diese Veranstaltung existiert nicht mehr."
+                content=(
+                    "Diese Veranstaltung existiert nicht mehr."
+                )
             )
             return
 
@@ -156,47 +265,74 @@ async def show_attendees(
             event_data.get("attendees", [])
         )
 
-    if not attendees:
-
-        await interaction.edit_original_response(
-            content=(
-                "**👥 Zugesagte Teilnehmer (0)**\n\n"
-                "Bisher hat noch niemand zugesagt."
-            )
+        declined = list(
+            event_data.get("declined", [])
         )
-        return
 
-    chunks = []
-
-    content = (
-        f"**👥 Zugesagte Teilnehmer ({len(attendees)})**\n\n"
+    accepted_chunks = build_participant_chunks(
+        "✅ Zusagen",
+        attendees,
+        "Bisher hat noch niemand zugesagt."
     )
 
-    for user_id in attendees:
+    declined_chunks = build_participant_chunks(
+        "❌ Absagen",
+        declined,
+        "Bisher hat noch niemand abgesagt."
+    )
 
-        line = f"• <@{user_id}>\n"
+    chunks = accepted_chunks + declined_chunks
 
-        if len(content) + len(line) > 1900:
+    combined_chunks = []
 
-            chunks.append(content)
+    current_content = ""
 
-            content = "**👥 Weitere Teilnehmer**\n\n"
+    for chunk in chunks:
 
-        content += line
+        separator = (
+            "\n\n"
+            if current_content
+            else ""
+        )
 
-    if content:
+        if (
+            len(current_content)
+            + len(separator)
+            + len(chunk)
+            > 1900
+        ):
 
-        chunks.append(content)
+            combined_chunks.append(
+                current_content
+            )
+
+            current_content = chunk
+
+        else:
+
+            current_content += (
+                separator + chunk
+            )
+
+    if current_content:
+
+        combined_chunks.append(
+            current_content
+        )
 
     await interaction.edit_original_response(
-        content=chunks[0],
-        allowed_mentions=discord.AllowedMentions.none()
+        content=combined_chunks[0],
+        allowed_mentions=(
+            discord.AllowedMentions.none()
+        )
     )
 
-    for chunk in chunks[1:]:
+    for chunk in combined_chunks[1:]:
 
         await interaction.followup.send(
             chunk,
             ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none()
+            allowed_mentions=(
+                discord.AllowedMentions.none()
+            )
         )

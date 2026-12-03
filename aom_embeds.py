@@ -142,6 +142,7 @@ def validate_layout_limits(layout):
 
 # ============================================================
 # PRIVATE STIMMENRÜCKNAHME
+# Sonderlösung für vollständig belegte Kategorien
 # ============================================================
 
 class AOMClearVotesView(discord.ui.View):
@@ -405,10 +406,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             event["description"]
         )
 
-        # Beschreibung eine Schriftstufe größer.
-        # Mehrzeilige Beschreibungen werden ebenfalls
-        # vollständig in dieser Größe dargestellt.
-
         description_lines = [
             f"### {line}" if line.strip() else "\u200b"
             for line in description.splitlines()
@@ -464,8 +461,6 @@ class AOMEventLayout(discord.ui.LayoutView):
                 )
             )
 
-        # Standortbutton ohne Pin-Emoji.
-
         location_button = discord.ui.Button(
             label=(
                 "Standort bearbeiten"
@@ -512,11 +507,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         location = discord.utils.escape_markdown(
             self.event_data["location"]
         )
-
-        # Ort direkt unter dem Standortbutton.
-        # Zusammen mit der Terminüberschrift in
-        # einer Textkomponente, um das Komponentenlimit
-        # nicht zu erhöhen.
 
         self.add_text(
             f"**Ort:** {location}"
@@ -614,9 +604,13 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             values = list(select.values)
 
+            # Die Rücknahmeoption wird ausdrücklich
+            # an die neue Abstimmungslogik übergeben.
+            # Eine leere Auswahl entfernt keine Stimmen.
+
             if CLEAR_VOTES_VALUE in values:
 
-                selected_dates = []
+                selected_dates = [CLEAR_VOTES_VALUE]
 
             elif any(
                 value not in date_mapping
@@ -661,9 +655,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.event_data.get("time")
             or "Noch nicht festgelegt"
         )
-
-        # Ort wurde nach oben verschoben.
-        # Uhrzeit bleibt unter der Terminauswahl.
 
         self.add_text(
             f"**🕒 Uhrzeit:** {event_time}"
@@ -753,16 +744,12 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_wishes(self):
 
-        # Abstand zur Teilnahme bleibt unverändert.
-        # Eine zusätzliche Leerzeile zwischen
-        # der Überschrift und dem Alkoholbutton.
-
         self.add_text(
             "\u200b\n\u200b\n\u200b\n\u200b\n\u200b\n"
             "# 🛒 Was wird benötigt?"
             + "\n\u200b"
-        ) 
-        
+        )
+
         for index, category in enumerate(WISH_CATEGORIES):
 
             if index > 0:
@@ -890,9 +877,13 @@ class AOMEventLayout(discord.ui.LayoutView):
 
                 values = list(select.values)
 
+                # Stimmen werden grundsätzlich ergänzt.
+                # Nur die ausdrückliche Rücknahmeoption
+                # entfernt bisherige eigene Stimmen.
+
                 if CLEAR_VOTES_VALUE in values:
 
-                    values = []
+                    values = [CLEAR_VOTES_VALUE]
 
                 await set_wish_votes(
                     self.planer,

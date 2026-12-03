@@ -1,18 +1,15 @@
-from datetime import datetime
-from zoneinfo import ZoneInfo
-
 import discord
 
+from aom_dates import parse_date
 from aom_location import convert_location_url, LocationError
-
-
-TIMEZONE = ZoneInfo("Europe/Berlin")
 
 
 class AOMEventModal(discord.ui.Modal):
 
     def __init__(self, on_complete):
+
         super().__init__(title="Veranstaltung erstellen")
+
         self.on_complete = on_complete
 
     event_name = discord.ui.TextInput(
@@ -32,17 +29,17 @@ class AOMEventModal(discord.ui.Modal):
 
     dates = discord.ui.TextInput(
         label="Terminvorschläge",
-        placeholder="TT.MM.JJJJ Welcher Tag?",
+        placeholder="Bitte gib den Wochentag und das genaue Datum an",
         style=discord.TextStyle.paragraph,
-        max_length=200,
+        max_length=500,
         required=True
     )
 
     event_time = discord.ui.TextInput(
-        label="Uhrzeit",
-        placeholder="20 Uhr, Abends, Ganztägig ...",
+        label="Uhrzeit (optional)",
+        placeholder="Kann auch später hinzugefügt werden",
         max_length=100,
-        required=True
+        required=False
     )
 
     location = discord.ui.TextInput(
@@ -53,7 +50,7 @@ class AOMEventModal(discord.ui.Modal):
     )
 
     async def on_submit(self, interaction):
-        today = datetime.now(TIMEZONE).date()
+
         valid_dates = set()
 
         lines = [
@@ -63,6 +60,7 @@ class AOMEventModal(discord.ui.Modal):
         ]
 
         if not 1 <= len(lines) <= 10:
+
             await interaction.response.send_message(
                 "Bitte gib 1 bis 10 Terminvorschläge an.",
                 ephemeral=True
@@ -70,21 +68,19 @@ class AOMEventModal(discord.ui.Modal):
             return
 
         for line in lines:
+
             try:
-                date = datetime.strptime(
-                    line, "%d.%m.%Y"
-                ).date()
 
-                if date < today:
-                    raise ValueError
+                parsed_date = parse_date(line)
 
-                valid_dates.add(date)
+                valid_dates.add(parsed_date)
 
             except ValueError:
+
                 await interaction.response.send_message(
-                    f"Ungültiger Termin: {line}\n"
-                    "Bitte verwende TT.MM.JJJJ und "
-                    "keine vergangenen Termine.",
+                    f"Der Termin „{line}“ konnte nicht erkannt "
+                    "werden oder liegt in der Vergangenheit.\n\n"
+                    "Bitte gib ein gültiges zukünftiges Datum an.",
                     ephemeral=True
                 )
                 return
@@ -108,10 +104,16 @@ class AOMEventModal(discord.ui.Modal):
         }
 
         required_fields = (
-            "name", "description", "time", "location"
+            "name",
+            "description",
+            "location"
         )
 
-        if any(not event_data[key] for key in required_fields):
+        if any(
+            not event_data[key]
+            for key in required_fields
+        ):
+
             await interaction.response.send_message(
                 "Bitte fülle alle Pflichtfelder aus.",
                 ephemeral=True
@@ -134,14 +136,18 @@ class AOMEventModal(discord.ui.Modal):
 class AOMLocationView(discord.ui.View):
 
     def __init__(self, event_data, on_complete):
+
         super().__init__(timeout=600)
+
         self.event_data = event_data
         self.on_complete = on_complete
         self.completed = False
         self.processing = False
 
     async def interaction_check(self, interaction):
+
         if interaction.user.id != self.event_data["creator_id"]:
+
             await interaction.response.send_message(
                 "Dieses Formular gehört einem anderen Nutzer.",
                 ephemeral=True
@@ -156,7 +162,9 @@ class AOMLocationView(discord.ui.View):
         style=discord.ButtonStyle.primary
     )
     async def add_location(self, interaction, button):
+
         if self.completed or self.processing:
+
             await interaction.response.send_message(
                 "Diese Planung wird bereits verarbeitet "
                 "oder wurde abgeschlossen.",
@@ -173,28 +181,42 @@ class AOMLocationView(discord.ui.View):
         style=discord.ButtonStyle.secondary
     )
     async def skip_location(self, interaction, button):
+
         await self.finish(interaction, None)
 
     async def finish(self, interaction, location_data):
-        if self.completed or self.is_finished() or self.processing:
+
+        if (
+            self.completed
+            or self.is_finished()
+            or self.processing
+        ):
+
             message = (
                 "Diese Planung ist nicht mehr verfügbar "
                 "oder wird bereits verarbeitet."
             )
 
             if interaction.response.is_done():
+
                 await interaction.followup.send(
-                    message, ephemeral=True
+                    message,
+                    ephemeral=True
                 )
+
             else:
+
                 await interaction.response.send_message(
-                    message, ephemeral=True
+                    message,
+                    ephemeral=True
                 )
+
             return
 
         self.completed = True
 
         if location_data:
+
             self.event_data.update({
                 "location_url": location_data["original_url"],
                 "google_maps": location_data["google_maps"],
@@ -214,7 +236,9 @@ class AOMLocationView(discord.ui.View):
 class AOMLocationModal(discord.ui.Modal):
 
     def __init__(self, parent_view):
+
         super().__init__(title="Standortlink hinzufügen")
+
         self.parent_view = parent_view
 
     location_url = discord.ui.TextInput(
@@ -225,6 +249,7 @@ class AOMLocationModal(discord.ui.Modal):
     )
 
     async def on_submit(self, interaction):
+
         view = self.parent_view
 
         if (
@@ -233,6 +258,7 @@ class AOMLocationModal(discord.ui.Modal):
             or view.is_finished()
             or interaction.user.id != view.event_data["creator_id"]
         ):
+
             await interaction.response.send_message(
                 "Diese Planung ist nicht mehr verfügbar.",
                 ephemeral=True
@@ -242,6 +268,7 @@ class AOMLocationModal(discord.ui.Modal):
         view.processing = True
 
         try:
+
             await interaction.response.defer(
                 ephemeral=True,
                 thinking=True
@@ -252,6 +279,7 @@ class AOMLocationModal(discord.ui.Modal):
             )
 
         except LocationError as error:
+
             await interaction.followup.send(
                 f"**Standort konnte nicht verarbeitet werden.**\n\n"
                 f"{error}\n\n"
@@ -263,6 +291,7 @@ class AOMLocationModal(discord.ui.Modal):
             return
 
         finally:
+
             view.processing = False
 
         await view.finish(interaction, location_data)

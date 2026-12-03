@@ -4,10 +4,10 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from aom_cleanup import get_expiration_date
-
 
 BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
+
+MAX_COMPONENTS = 40
 
 
 WEEKDAYS = (
@@ -31,38 +31,83 @@ WISH_CATEGORIES = {
 def format_date(date_string):
 
     try:
-        parsed = datetime.strptime(date_string, "%d.%m.%Y")
-    except ValueError:
-        return discord.utils.escape_markdown(date_string)
 
-    return f"{WEEKDAYS[parsed.weekday()]}, {date_string}"
+        parsed = datetime.strptime(
+            date_string,
+            "%d.%m.%Y"
+        )
+
+    except ValueError:
+
+        return discord.utils.escape_markdown(
+            date_string
+        )
+
+    return (
+        f"{WEEKDAYS[parsed.weekday()]}, "
+        f"{date_string}"
+    )
 
 
 def date_sort_key(value):
 
     try:
-        return (0, datetime.strptime(value, "%d.%m.%Y"))
+
+        return (
+            0,
+            datetime.strptime(value, "%d.%m.%Y")
+        )
+
     except ValueError:
+
         return (1, datetime.max)
 
 
 def date_button_key(value):
 
     try:
-        datetime.strptime(value, "%d.%m.%Y")
+
+        datetime.strptime(
+            value,
+            "%d.%m.%Y"
+        )
+
         if len(value) <= 10:
             return value
+
     except ValueError:
+
         pass
 
-    return sha256(value.encode("utf-8")).hexdigest()[:32]
+    return sha256(
+        value.encode("utf-8")
+    ).hexdigest()[:32]
 
 
 def get_deletion_date(event_data):
 
+    from aom_cleanup import get_expiration_date
+
     return get_expiration_date(
         event_data
     ).astimezone(BERLIN_TIMEZONE)
+
+
+def count_components(item):
+
+    count = 1
+
+    for child in getattr(item, "children", []):
+
+        count += count_components(child)
+
+    accessory = getattr(item, "accessory", None)
+
+    if accessory is not None:
+
+        count += count_components(accessory)
+
+    return count
 
 
 class AOMEventLayout(discord.ui.LayoutView):
@@ -80,22 +125,8 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.event_data = event_data
         self.event_id = event_data["event_id"]
 
-        self.entries = self.build_entries()
-
-        self.page_size = 4
-
-        self.page_count = max(
-            1,
-            (
-                len(self.entries)
-                + self.page_size - 1
-            ) // self.page_size
-        )
-
-        self.page = max(
-            0,
-            min(page, self.page_count - 1)
-        )
+        self.page = page
+        self.page_count = 1
 
         self.container = discord.ui.Container(
             accent_colour=discord.Colour.dark_teal()
@@ -103,23 +134,108 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         self.add_item(self.container)
 
-        self.build_header()
-        self.build_attendance()
-        self.build_content()
-        self.build_footer()
+    def component_count(self):
 
-    def add_text(self, content):
-
-        self.container.add_item(
-            discord.ui.TextDisplay(content)
+        return count_components(
+            self.container
         )
 
-    def add_separator(self):
+    def add_component(self, component):
 
         self.container.add_item(
-            discord.ui.Separator(
-                visible=True,
-                spacing=discord.SeparatorSpacing.small
+            component
+        )
+
+
+class AOMEventBuilder:
+
+    def __init__(self, planer, event_data):
+
+        self.planer = planer
+        self.event_data = event_data
+        self.event_id = event_data["event_id"]
+
+        self.layouts = []
+
+        self.current_layout = None
+
+        self.new_layout()
+
+    def new_layout(self):
+
+        layout = AOMEventLayout(
+            self.planer,
+            self.event_data,
+            page=len(self.layouts)
+        )
+
+        self.layouts.append(layout)
+
+        self.current_layout = layout
+
+        if len(self.layouts) > 1:
+
+            name = discord.utils.escape_markdown(
+                self.event_data["name"]
+            )
+
+            layout.add_component(
+                discord.ui.TextDisplay(
+                    f"-# {name} – Fortsetzung"
+                )
+            )
+
+        return layout
+
+    def add_component(self, component):
+
+        self.add_group([component])
+
+    def add_group(self, components):
+
+        required = sum(
+            count_components(component)
+            for component in components
+        )
+
+        if required > MAX_COMPONENTS - 2:
+
+            raise ValueError(
+                "Komponentengruppe ist zu groß."
+            )
+
+        if (
+            self.current_layout.component_count()
+            + required
+            > MAX_COMPONENTS
+        ):
+
+            self.new_layout()
+
+        for component in components:
+
+            self.current_layout.add_component(
+                component
+            )
+
+    def text(self, content):
+
+        return discord.ui.TextDisplay(
+            content
+        )
+
+    def separator(
+        self,
+        large=False,
+        visible=True
+    ):
+
+        return discord.ui.Separator(
+            visible=visible,
+            spacing=(
+                discord.SeparatorSpacing.large
+                if large
+                else discord.SeparatorSpacing.small
             )
         )
 
@@ -136,11 +252,31 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         event_time = discord.utils.escape_markdown(
-            event.get("time") or "Noch nicht festgelegt"
+            event.get("time")
+            or "Noch nicht festgelegt"
         )
 
         location = discord.utils.escape_markdown(
             event["location"]
+        )
+
+        self.add_component(
+            self.text(
+                f"# {name}\n"
+                f"{description}"
+            )
+        )
+
+        self.add_component(
+            self.separator(
+                large=True,
+                visible=False
+            )
+        )
+
+        content = (
+            f"**🕒 Uhrzeit:** {event_time}\n"
+            f"**📍 Ort:** {location}"
         )
 
         links = []
@@ -157,20 +293,89 @@ class AOMEventLayout(discord.ui.LayoutView):
                 f'[Apple Karten]({event["apple_maps"]})'
             )
 
-        content = (
-            f"# {name}\n"
-            f"{description}\n\n"
-            f"**🕒 Uhrzeit:** {event_time}\n"
-            f"**📍 Ort:** {location}"
-        )
-
         if links:
 
-            content += "\n" + " | ".join(links)
+            content += (
+                "\n" + " | ".join(links)
+            )
 
-        self.add_text(content)
+        self.add_component(
+            self.text(content)
+        )
 
-        self.add_separator()
+    def create_date_section(self, date):
+
+        votes = self.event_data.get(
+            "date_votes", {}
+        ).get(date, [])
+
+        button = discord.ui.Button(
+            label=str(len(votes)),
+            emoji="👍",
+            style=discord.ButtonStyle.secondary,
+            custom_id=(
+                f"aom:date:{self.event_id}:"
+                f"{date_button_key(date)}"
+            )
+        )
+
+        async def callback(interaction):
+
+            await self.planer.toggle_date_vote(
+                interaction,
+                self.event_id,
+                date
+            )
+
+        button.callback = callback
+
+        return discord.ui.Section(
+            self.text(
+                format_date(date)
+            ),
+            accessory=button
+        )
+
+    def build_dates(self):
+
+        dates = sorted(
+            self.event_data["dates"],
+            key=date_sort_key
+        )
+
+        heading = [
+            self.separator(large=True),
+            self.text(
+                "**📅 Terminabstimmung**"
+            )
+        ]
+
+        if not dates:
+
+            self.add_group(
+                heading + [
+                    self.text(
+                        "*Keine Terminvorschläge*"
+                    )
+                ]
+            )
+
+            return
+
+        self.add_group(
+            heading + [
+                self.create_date_section(
+                    dates[0]
+                )
+            ]
+        )
+
+        for date in dates[1:]:
+
+            self.add_group([
+                self.separator(),
+                self.create_date_section(date)
+            ])
 
     def build_attendance(self):
 
@@ -178,22 +383,22 @@ class AOMEventLayout(discord.ui.LayoutView):
             "attendees", []
         )
 
-        self.add_text(
-            "**👥 Teilnahme**"
-        )
-
         attendance_button = discord.ui.Button(
             label=f"Zusagen · {len(attendees)}",
             emoji="✅",
             style=discord.ButtonStyle.success,
-            custom_id=f"aom:attendance:{self.event_id}"
+            custom_id=(
+                f"aom:attendance:{self.event_id}"
+            )
         )
 
         participants_button = discord.ui.Button(
             label="Teilnehmer anzeigen",
             emoji="👥",
             style=discord.ButtonStyle.secondary,
-            custom_id=f"aom:participants:{self.event_id}"
+            custom_id=(
+                f"aom:participants:{self.event_id}"
+            )
         )
 
         async def attendance_callback(interaction):
@@ -216,97 +421,35 @@ class AOMEventLayout(discord.ui.LayoutView):
                 self.event_id
             )
 
-        attendance_button.callback = attendance_callback
+        attendance_button.callback = (
+            attendance_callback
+        )
 
-        participants_button.callback = participants_callback
+        participants_button.callback = (
+            participants_callback
+        )
 
-        self.container.add_item(
+        self.add_group([
+            self.separator(large=True),
+
+            self.text(
+                "**👥 Teilnahme**"
+            ),
+
             discord.ui.ActionRow(
                 attendance_button,
                 participants_button
             )
-        )
+        ])
 
-        self.add_separator()
-
-    def build_entries(self):
-
-        entries = []
-
-        dates = sorted(
-            self.event_data["dates"],
-            key=date_sort_key
-        )
-
-        for date in dates:
-
-            entries.append(
-                ("date", None, date)
-            )
-
-        for category in WISH_CATEGORIES:
-
-            entries.append(
-                ("category", category, None)
-            )
-
-            wishes = self.event_data.get(
-                "wishes", {}
-            ).get(category, [])
-
-            sorted_wishes = sorted(
-                wishes,
-                key=lambda wish: -len(
-                    wish.get("votes", [])
-                )
-            )
-
-            for wish in sorted_wishes:
-
-                entries.append(
-                    ("wish", category, wish)
-                )
-
-        return entries
-
-    def add_date(self, date):
-
-        votes = self.event_data.get(
-            "date_votes", {}
-        ).get(date, [])
-
-        button = discord.ui.Button(
-            label=str(len(votes)),
-            emoji="👍",
-            style=discord.ButtonStyle.secondary,
-            custom_id=f"aom:date:{self.event_id}:{date_button_key(date)}"
-        )
-
-        async def callback(interaction):
-
-            await self.planer.toggle_date_vote(
-                interaction,
-                self.event_id,
-                date
-            )
-
-        button.callback = callback
-
-        self.container.add_item(
-            discord.ui.Section(
-                discord.ui.TextDisplay(
-                    format_date(date)
-                ),
-                accessory=button
-            )
-        )
-
-    def add_category(self, category):
+    def create_category_section(self, category):
 
         button = discord.ui.Button(
             label="+",
             style=discord.ButtonStyle.success,
-            custom_id=f"aom:add:{self.event_id}:{category}"
+            custom_id=(
+                f"aom:add:{self.event_id}:{category}"
+            )
         )
 
         async def callback(interaction):
@@ -319,16 +462,14 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         button.callback = callback
 
-        self.container.add_item(
-            discord.ui.Section(
-                discord.ui.TextDisplay(
-                    f"**{WISH_CATEGORIES[category]}**"
-                ),
-                accessory=button
-            )
+        return discord.ui.Section(
+            self.text(
+                f"## {WISH_CATEGORIES[category]}"
+            ),
+            accessory=button
         )
 
-    def add_wish(self, category, wish):
+    def create_wish_section(self, category, wish):
 
         name = discord.utils.escape_markdown(
             wish["name"]
@@ -342,7 +483,9 @@ class AOMEventLayout(discord.ui.LayoutView):
             ),
             emoji="👍",
             style=discord.ButtonStyle.secondary,
-            custom_id=f"aom:wish:{self.event_id}:{wish_id}"
+            custom_id=(
+                f"aom:wish:{self.event_id}:{wish_id}"
+            )
         )
 
         async def callback(interaction):
@@ -356,114 +499,108 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         button.callback = callback
 
-        self.container.add_item(
-            discord.ui.Section(
-                discord.ui.TextDisplay(name),
-                accessory=button
-            )
+        return discord.ui.Section(
+            self.text(name),
+            accessory=button
         )
 
-    def build_content(self):
+    def build_wishes(self):
 
-        start = self.page * self.page_size
+        for index, category in enumerate(
+            WISH_CATEGORIES
+        ):
 
-        end = start + self.page_size
+            wishes = self.event_data.get(
+                "wishes", {}
+            ).get(category, [])
 
-        visible_entries = self.entries[start:end]
+            sorted_wishes = sorted(
+                wishes,
+                key=lambda wish: -len(
+                    wish.get("votes", [])
+                )
+            )
 
-        previous_type = None
-        previous_category = None
+            group = []
 
-        for entry_type, category, value in visible_entries:
+            if index == 0:
 
-            if entry_type == "date":
+                group.extend([
+                    self.separator(large=True),
 
-                if previous_type is None:
+                    self.text(
+                        "## 🛒 Was wird benötigt?"
+                    ),
 
-                    self.add_text(
-                        "**📅 Terminabstimmung**"
+                    self.separator(
+                        large=True,
+                        visible=False
+                    )
+                ])
+
+            else:
+
+                group.append(
+                    self.separator(large=True)
+                )
+
+            group.append(
+                self.create_category_section(
+                    category
+                )
+            )
+
+            if sorted_wishes:
+
+                group.append(
+                    self.create_wish_section(
+                        category,
+                        sorted_wishes[0]
+                    )
+                )
+
+            self.add_group(group)
+
+            for wish in sorted_wishes[1:]:
+
+                components = [
+                    self.separator(),
+
+                    self.create_wish_section(
+                        category,
+                        wish
+                    )
+                ]
+
+                required = sum(
+                    count_components(component)
+                    for component in components
+                )
+
+                if (
+                    self.current_layout.component_count()
+                    + required
+                    > MAX_COMPONENTS
+                ):
+
+                    self.new_layout()
+
+                    self.add_component(
+                        self.text(
+                            f"## {WISH_CATEGORIES[category]}"
+                        )
                     )
 
-                elif previous_type == "date":
+                    self.add_component(
+                        self.create_wish_section(
+                            category,
+                            wish
+                        )
+                    )
 
-                    self.add_separator()
+                else:
 
-                self.add_date(value)
-
-            elif entry_type == "category":
-
-                if previous_type is not None:
-
-                    self.add_separator()
-
-                self.add_category(category)
-
-            elif entry_type == "wish":
-
-                if previous_category != category:
-
-                    self.add_category(category)
-
-                elif previous_type == "wish":
-
-                    self.add_separator()
-
-                self.add_wish(category, value)
-
-            previous_type = entry_type
-
-            previous_category = category
-
-    def build_navigation(self):
-
-        if self.page_count <= 1:
-            return
-
-        self.add_text(
-            f"-# Seite {self.page + 1} "
-            f"von {self.page_count}"
-        )
-
-        previous_button = discord.ui.Button(
-            emoji="◀️",
-            style=discord.ButtonStyle.secondary,
-            disabled=self.page == 0,
-            custom_id=f"aom:prev:{self.event_id}"
-        )
-
-        next_button = discord.ui.Button(
-            emoji="▶️",
-            style=discord.ButtonStyle.secondary,
-            disabled=self.page >= self.page_count - 1,
-            custom_id=f"aom:next:{self.event_id}"
-        )
-
-        async def previous_callback(interaction):
-
-            await self.planer.change_event_page(
-                interaction,
-                self.event_id,
-                self.page - 1
-            )
-
-        async def next_callback(interaction):
-
-            await self.planer.change_event_page(
-                interaction,
-                self.event_id,
-                self.page + 1
-            )
-
-        previous_button.callback = previous_callback
-
-        next_button.callback = next_callback
-
-        self.container.add_item(
-            discord.ui.ActionRow(
-                previous_button,
-                next_button
-            )
-        )
+                    self.add_group(components)
 
     def build_management(self):
 
@@ -471,28 +608,36 @@ class AOMEventLayout(discord.ui.LayoutView):
             label="Stimmen",
             emoji="👥",
             style=discord.ButtonStyle.secondary,
-            custom_id=f"aom:management:votes:{self.event_id}"
+            custom_id=(
+                f"aom:management:votes:{self.event_id}"
+            )
         )
 
         wishes_button = discord.ui.Button(
             label="Wünsche verwalten",
             emoji="⚙️",
             style=discord.ButtonStyle.secondary,
-            custom_id=f"aom:management:wishes:{self.event_id}"
+            custom_id=(
+                f"aom:management:wishes:{self.event_id}"
+            )
         )
 
         time_button = discord.ui.Button(
             label="Uhrzeit bearbeiten",
             emoji="🕒",
             style=discord.ButtonStyle.secondary,
-            custom_id=f"aom:management:time:{self.event_id}"
+            custom_id=(
+                f"aom:management:time:{self.event_id}"
+            )
         )
 
         delete_button = discord.ui.Button(
             label="Event löschen",
             emoji="🗑️",
             style=discord.ButtonStyle.danger,
-            custom_id=f"aom:management:delete:{self.event_id}"
+            custom_id=(
+                f"aom:management:delete:{self.event_id}"
+            )
         )
 
         async def votes_callback(interaction):
@@ -543,34 +688,68 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         delete_button.callback = delete_callback
 
-        self.container.add_item(
-            discord.ui.ActionRow(
-                votes_button,
-                wishes_button,
-                time_button,
-                delete_button
-            )
-        )
-
-    def build_footer(self):
-
-        self.add_separator()
-
-        self.build_navigation()
-
-        self.build_management()
-
         deletion_date = get_deletion_date(
             self.event_data
         )
 
         creator_id = self.event_data["creator_id"]
 
-        self.add_text(
-            f"-# Erstellt von <@{creator_id}>\n"
-            f"-# Automatische Löschung: "
-            f"{deletion_date.strftime('%d.%m.%Y, %H:%M Uhr')}"
-        )
+        self.add_group([
+            self.separator(large=True),
+
+            discord.ui.ActionRow(
+                votes_button,
+                wishes_button
+            ),
+
+            discord.ui.ActionRow(
+                time_button,
+                delete_button
+            ),
+
+            self.text(
+                f"-# Erstellt von <@{creator_id}>\n"
+                f"-# Automatische Löschung: "
+                f"{deletion_date.strftime('%d.%m.%Y, %H:%M Uhr')}"
+            )
+        ])
+
+    def build(self):
+
+        self.build_header()
+
+        self.build_dates()
+
+        self.build_attendance()
+
+        self.build_wishes()
+
+        self.build_management()
+
+        for index, layout in enumerate(
+            self.layouts
+        ):
+
+            layout.page = index
+
+            layout.page_count = len(
+                self.layouts
+            )
+
+        return self.layouts
+
+
+def create_event_layouts(
+    planer,
+    event_data
+):
+
+    builder = AOMEventBuilder(
+        planer,
+        event_data
+    )
+
+    return builder.build()
 
 
 def create_event_layout(
@@ -579,8 +758,14 @@ def create_event_layout(
     page=0
 ):
 
-    return AOMEventLayout(
+    layouts = create_event_layouts(
         planer,
-        event_data,
-        page
+        event_data
     )
+
+    page = max(
+        0,
+        min(page, len(layouts) - 1)
+    )
+
+    return layouts[page]

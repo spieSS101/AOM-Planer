@@ -1,3 +1,4 @@
+
 import logging
 import uuid
 from copy import deepcopy
@@ -18,6 +19,11 @@ logger = logging.getLogger(__name__)
 
 
 MAX_WISH_LENGTH = 80
+
+# Ein Dropdown-Platz bleibt für das
+# Zurücknehmen der eigenen Stimmen reserviert.
+
+MAX_WISH_OPTIONS = MAX_SELECT_OPTIONS - 1
 
 MAX_MESSAGE_TEXT = 4000
 
@@ -128,7 +134,8 @@ async def open_wish_modal(
         return
 
     if (
-        interaction.channel_id != event_data["channel_id"]
+        interaction.channel_id not in planer.channel_ids
+        or interaction.channel_id != event_data["channel_id"]
         or interaction.message is None
         or interaction.message.id != event_data["message_id"]
     ):
@@ -151,11 +158,11 @@ async def open_wish_modal(
         "wishes", {}
     ).get(category, [])
 
-    if len(wishes) >= MAX_SELECT_OPTIONS:
+    if len(wishes) >= MAX_WISH_OPTIONS:
 
         await interaction.response.send_message(
-            f"Diese Kategorie enthält bereits "
-            f"{MAX_SELECT_OPTIONS} Wünsche.\n\n"
+            f"Diese Kategorie hat ihr Limit von "
+            f"{MAX_WISH_OPTIONS} Wünschen erreicht.\n\n"
             "Es können keine weiteren Wünsche "
             "hinzugefügt werden, bis ein bestehender "
             "Wunsch entfernt wurde.",
@@ -200,7 +207,8 @@ async def add_wish(
             return
 
         if (
-            interaction.channel_id
+            interaction.channel_id not in planer.channel_ids
+            or interaction.channel_id
             != event_data["channel_id"]
         ):
 
@@ -239,12 +247,12 @@ async def add_wish(
             "wishes", {}
         ).get(category, [])
 
-        if len(existing_wishes) >= MAX_SELECT_OPTIONS:
+        if len(existing_wishes) >= MAX_WISH_OPTIONS:
 
             await interaction.edit_original_response(
                 content=(
-                    f"Diese Kategorie enthält bereits "
-                    f"{MAX_SELECT_OPTIONS} Wünsche.\n\n"
+                    f"Diese Kategorie hat ihr Limit von "
+                    f"{MAX_WISH_OPTIONS} Wünschen erreicht.\n\n"
                     "Bitte entferne zuerst einen "
                     "bestehenden Wunsch."
                 )
@@ -282,7 +290,7 @@ async def add_wish(
 
             validate_layout_limits(layout)
 
-        except ValueError as error:
+        except (ValueError, TypeError, KeyError) as error:
 
             event_data.clear()
 
@@ -291,7 +299,7 @@ async def add_wish(
             )
 
             logger.warning(
-                "Wunsch wegen Layoutlimit abgelehnt | "
+                "Wunsch wegen Layoutfehler abgelehnt | "
                 "Event: %s | Grund: %s",
                 event_id,
                 error
@@ -302,6 +310,60 @@ async def add_wish(
                     "Der Wunsch konnte nicht "
                     "hinzugefügt werden.\n\n"
                     f"{error}"
+                )
+            )
+            return
+
+        try:
+
+            channel = planer.bot.get_channel(
+                event_data["channel_id"]
+            )
+
+            if channel is None:
+
+                channel = await planer.bot.fetch_channel(
+                    event_data["channel_id"]
+                )
+
+            if not isinstance(
+                channel,
+                discord.TextChannel
+            ):
+
+                raise ValueError(
+                    "Ungültiger Veranstaltungskanal."
+                )
+
+            message = await channel.fetch_message(
+                event_data["message_id"]
+            )
+
+            if (
+                planer.bot.user is None
+                or message.author.id != planer.bot.user.id
+                or planer.is_start_message(message)
+            ):
+
+                raise ValueError(
+                    "Ungültige Veranstaltungsnachricht."
+                )
+
+        except (discord.HTTPException, ValueError):
+
+            event_data.clear()
+            event_data.update(previous_data)
+
+            logger.exception(
+                "Veranstaltungsnachricht konnte "
+                "nicht geladen werden."
+            )
+
+            await interaction.edit_original_response(
+                content=(
+                    "Die Veranstaltung konnte nicht "
+                    "geladen werden. Dein Wunsch "
+                    "wurde nicht gespeichert."
                 )
             )
             return
@@ -333,20 +395,6 @@ async def add_wish(
             return
 
         try:
-
-            channel = planer.bot.get_channel(
-                event_data["channel_id"]
-            )
-
-            if channel is None:
-
-                channel = await planer.bot.fetch_channel(
-                    event_data["channel_id"]
-                )
-
-            message = await channel.fetch_message(
-                event_data["message_id"]
-            )
 
             await message.edit(
                 view=layout,

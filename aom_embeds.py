@@ -1,4 +1,5 @@
 from datetime import datetime
+from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 import discord
@@ -29,12 +30,32 @@ WISH_CATEGORIES = {
 
 def format_date(date_string):
 
-    date = datetime.strptime(
-        date_string,
-        "%d.%m.%Y"
-    )
+    try:
+        parsed = datetime.strptime(date_string, "%d.%m.%Y")
+    except ValueError:
+        return discord.utils.escape_markdown(date_string)
 
-    return f"{WEEKDAYS[date.weekday()]}, {date_string}"
+    return f"{WEEKDAYS[parsed.weekday()]}, {date_string}"
+
+
+def date_sort_key(value):
+
+    try:
+        return (0, datetime.strptime(value, "%d.%m.%Y"))
+    except ValueError:
+        return (1, datetime.max)
+
+
+def date_button_key(value):
+
+    try:
+        datetime.strptime(value, "%d.%m.%Y")
+        if len(value) <= 10:
+            return value
+    except ValueError:
+        pass
+
+    return sha256(value.encode("utf-8")).hexdigest()[:32]
 
 
 def get_deletion_date(event_data):
@@ -61,7 +82,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         self.entries = self.build_entries()
 
-        self.page_size = 5
+        self.page_size = 4
 
         self.page_count = max(
             1,
@@ -214,9 +235,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         dates = sorted(
             self.event_data["dates"],
-            key=lambda date: datetime.strptime(
-                date, "%d.%m.%Y"
-            )
+            key=date_sort_key
         )
 
         for date in dates:
@@ -260,7 +279,7 @@ class AOMEventLayout(discord.ui.LayoutView):
             label=str(len(votes)),
             emoji="👍",
             style=discord.ButtonStyle.secondary,
-            custom_id=f"aom:date:{self.event_id}:{date}"
+            custom_id=f"aom:date:{self.event_id}:{date_button_key(date)}"
         )
 
         async def callback(interaction):

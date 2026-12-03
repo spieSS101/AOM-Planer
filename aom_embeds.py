@@ -32,8 +32,6 @@ EXTRA_LARGE_SPACE = "\n\u200b\n\u200b\n\u200b\n"
 
 EVENT_COLOR = discord.Colour.dark_teal()
 
-CHAT_COLOR = discord.Colour(0x5865F2)
-
 
 WEEKDAYS = (
     "Montag",
@@ -356,8 +354,8 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.page = 0
         self.page_count = 1
 
-        # Erster Container:
-        # Veranstaltungsname, Beschreibung und Standort
+        # Eine einzige durchgehende Veranstaltungsbox
+        # mit dem ursprünglichen dunkelgrünen Farbakzent.
 
         self.container = discord.ui.Container(
             accent_colour=EVENT_COLOR
@@ -368,34 +366,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.build_header()
 
         self.build_location()
-
-        thread_url = get_thread_url(
-            self.event_data
-        )
-
-        if thread_url:
-
-            location = discord.utils.escape_markdown(
-                self.event_data["location"]
-            )
-
-            self.add_text(
-                f"**Ort:** {location}"
-            )
-
-            # Zweiter Container:
-            # Eigenständiger, blauer Chatbereich
-
-            self.build_thread()
-
-            # Dritter Container:
-            # Abstimmungen, Teilnahme und Verwaltung
-
-            self.container = discord.ui.Container(
-                accent_colour=EVENT_COLOR
-            )
-
-            self.add_item(self.container)
 
         self.build_dates()
 
@@ -534,7 +504,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # EIGENSTÄNDIGER CHATBEREICH
+    # AUSTAUSCH UND PLANUNG
     # ========================================================
 
     def build_thread(self):
@@ -547,34 +517,20 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             return
 
-        chat_container = discord.ui.Container(
-            accent_colour=CHAT_COLOR
-        )
-
-        chat_container.add_item(
-            discord.ui.TextDisplay(
-                "# 💬 Austausch & Planung"
-                + "\n"
-                + "Chat für Ideen, Absprachen und offene Fragen."
-            )
-        )
-
         thread_button = discord.ui.Button(
             label="Chat öffnen",
             style=discord.ButtonStyle.link,
             url=thread_url
         )
 
-        chat_container.add_item(
+        self.container.add_item(
             discord.ui.ActionRow(
                 thread_button
             )
         )
 
-        self.add_item(chat_container)
-
     # ========================================================
-    # TERMINABSTIMMUNG
+    # ORT, CHATBEREICH UND TERMINABSTIMMUNG
     # ========================================================
 
     def build_dates(self):
@@ -584,21 +540,38 @@ class AOMEventLayout(discord.ui.LayoutView):
             key=date_sort_key
         )
 
+        location = discord.utils.escape_markdown(
+            self.event_data["location"]
+        )
+
         thread_url = get_thread_url(
             self.event_data
         )
 
         if thread_url:
 
+            # Ort und Chatüberschrift innerhalb derselben
+            # Veranstaltungsbox mit mittlerem Abstand.
+
             self.add_text(
-                "# 📅 Terminabstimmung"
+                f"**Ort:** {location}"
+                + MEDIUM_SPACE
+                + "# 💬 Austausch & Planung"
+                + "\n"
+                + "Chat für Ideen, Absprachen und offene Fragen."
+            )
+
+            self.build_thread()
+
+            # Abstand zwischen Chatbutton und Terminabstimmung.
+
+            self.add_text(
+                "\u200b"
+                + MEDIUM_SPACE
+                + "# 📅 Terminabstimmung"
             )
 
         else:
-
-            location = discord.utils.escape_markdown(
-                self.event_data["location"]
-            )
 
             self.add_text(
                 f"**Ort:** {location}"

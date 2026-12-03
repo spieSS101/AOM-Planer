@@ -100,8 +100,12 @@ class AOMPlaner(commands.Cog):
     def create_start_embed(self):
 
         return discord.Embed(
-            title="AOM Planer",
-            description="Nächste Promillekonferenz terminieren.",
+            title="AOM – Alcoholic Operations Management",
+            description=(
+                "Moin, ich bin Alkfred, dein persönlicher "
+                "Freizeit- und Saufbeauftragter. "
+                "Hier planen wir gemeinsame Aktivitäten aller Art."
+            ),
             color=discord.Color.dark_teal()
         )
 

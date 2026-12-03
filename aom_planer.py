@@ -1,4 +1,3 @@
-
 import os
 import asyncio
 import logging
@@ -22,6 +21,11 @@ from aom_storage import (
 from aom_restore import (
     register_event_views,
     restore_events
+)
+
+from aom_location_edit import (
+    create_location_message,
+    register_location_views
 )
 
 
@@ -86,6 +90,7 @@ class AOMPlaner(commands.Cog):
         )
 
         register_event_views(self)
+        register_location_views(self)
 
         self.cleanup.start()
 
@@ -182,7 +187,7 @@ class AOMPlaner(commands.Cog):
             await interaction.edit_original_response(
                 content="Diese Veranstaltung kann hier nicht erstellt werden."
             )
-            return
+            return False
 
         event_id = uuid.uuid4().hex
 
@@ -199,6 +204,19 @@ class AOMPlaner(commands.Cog):
             "food": [],
             "other": []
         }
+
+        event_data["attendees"] = []
+
+        event_data["location_pending"] = not bool(
+            event_data.get("location_url")
+        )
+
+        event_data.pop(
+            "location_message_id",
+            None
+        )
+
+        location_message_failed = False
 
         async with self.event_lock:
 
@@ -221,7 +239,7 @@ class AOMPlaner(commands.Cog):
                     await interaction.edit_original_response(
                         content="Der Veranstaltungskanal ist ungültig."
                     )
-                    return
+                    return False
 
                 layout = create_event_layout(
                     self,
@@ -245,7 +263,7 @@ class AOMPlaner(commands.Cog):
                         "werden. Bitte versuche es erneut."
                     )
                 )
-                return
+                return False
 
             event_data["message_id"] = message.id
 
@@ -276,13 +294,61 @@ class AOMPlaner(commands.Cog):
                         "gespeichert werden."
                     )
                 )
-                return
+                return False
+
+            if event_data["location_pending"]:
+
+                try:
+
+                    await create_location_message(
+                        self,
+                        event_data
+                    )
+
+                    logger.info(
+                        "Zusätzliche Standortnachricht erstellt | Event: %s",
+                        event_id
+                    )
+
+                except (
+                    discord.HTTPException,
+                    AOMStorageError,
+                    ValueError
+                ):
+
+                    location_message_failed = True
+
+                    logger.exception(
+                        "Zusätzliche Standortnachricht "
+                        "konnte nicht erstellt werden | Event: %s",
+                        event_id
+                    )
 
         logger.info(
             "Veranstaltung erstellt und gespeichert: %s | ID: %s",
             event_data["name"],
             event_id
         )
+
+        if location_message_failed:
+
+            try:
+
+                await interaction.edit_original_response(
+                    content=(
+                        "Die Veranstaltung wurde erstellt, "
+                        "aber die zusätzliche Standortanfrage "
+                        "konnte nicht veröffentlicht werden."
+                    )
+                )
+
+            except discord.HTTPException:
+
+                logger.warning(
+                    "Fehlermeldung konnte nicht angezeigt werden."
+                )
+
+            return True
 
         try:
 
@@ -293,6 +359,8 @@ class AOMPlaner(commands.Cog):
             logger.warning(
                 "Temporäre Antwort konnte nicht entfernt werden."
             )
+
+        return True
 
     async def toggle_date_vote(
         self,

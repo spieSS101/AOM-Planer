@@ -1,3 +1,4 @@
+
 from datetime import datetime
 from hashlib import sha256
 from zoneinfo import ZoneInfo
@@ -9,6 +10,7 @@ BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
 
 MAX_SELECT_OPTIONS = 25
 
+
 WEEKDAYS = (
     "Montag",
     "Dienstag",
@@ -18,6 +20,7 @@ WEEKDAYS = (
     "Samstag",
     "Sonntag"
 )
+
 
 WISH_CATEGORIES = {
     "alcohol": "🍺 Alkohol",
@@ -29,12 +32,14 @@ WISH_CATEGORIES = {
 def format_date(date_string):
 
     try:
+
         parsed = datetime.strptime(
             date_string,
             "%d.%m.%Y"
         )
 
     except ValueError:
+
         return discord.utils.escape_markdown(
             date_string
         )
@@ -48,24 +53,31 @@ def format_date(date_string):
 def date_sort_key(value):
 
     try:
+
         return (
             0,
             datetime.strptime(value, "%d.%m.%Y")
         )
 
     except ValueError:
+
         return (1, datetime.max)
 
 
 def date_button_key(value):
 
     try:
-        datetime.strptime(value, "%d.%m.%Y")
+
+        datetime.strptime(
+            value,
+            "%d.%m.%Y"
+        )
 
         if len(value) <= 10:
             return value
 
     except ValueError:
+
         pass
 
     return sha256(
@@ -188,7 +200,9 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         if links:
 
-            content += "\n" + " | ".join(links)
+            content += (
+                "\n" + " | ".join(links)
+            )
 
         self.add_text(content)
 
@@ -197,7 +211,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.add_separator(large=True)
 
         self.add_text(
-            "**📅 Terminabstimmung**"
+            "# 📅 Terminabstimmung"
         )
 
         dates = sorted(
@@ -288,11 +302,15 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.add_separator(large=True)
 
         self.add_text(
-            "**👥 Teilnahme**"
+            "# 👥 Teilnahme"
         )
 
         attendees = self.event_data.get(
             "attendees", []
+        )
+
+        declined = self.event_data.get(
+            "declined", []
         )
 
         attendance_button = discord.ui.Button(
@@ -301,6 +319,15 @@ class AOMEventLayout(discord.ui.LayoutView):
             style=discord.ButtonStyle.success,
             custom_id=(
                 f"aom:attendance:{self.event_id}"
+            )
+        )
+
+        decline_button = discord.ui.Button(
+            label=f"Absagen · {len(declined)}",
+            emoji="❌",
+            style=discord.ButtonStyle.danger,
+            custom_id=(
+                f"aom:decline:{self.event_id}"
             )
         )
 
@@ -322,6 +349,16 @@ class AOMEventLayout(discord.ui.LayoutView):
                 self.event_id
             )
 
+        async def decline_callback(interaction):
+
+            from aom_attendance import toggle_decline
+
+            await toggle_decline(
+                self.planer,
+                interaction,
+                self.event_id
+            )
+
         async def participants_callback(interaction):
 
             from aom_attendance import show_attendees
@@ -336,6 +373,10 @@ class AOMEventLayout(discord.ui.LayoutView):
             attendance_callback
         )
 
+        decline_button.callback = (
+            decline_callback
+        )
+
         participants_button.callback = (
             participants_callback
         )
@@ -343,6 +384,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.container.add_item(
             discord.ui.ActionRow(
                 attendance_button,
+                decline_button,
                 participants_button
             )
         )
@@ -352,7 +394,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.add_separator(large=True)
 
         self.add_text(
-            "## 🛒 Was wird benötigt?"
+            "# 🛒 Was wird benötigt?"
         )
 
         for index, category in enumerate(
@@ -380,7 +422,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         add_button = discord.ui.Button(
-            label="+",
+            label="Wunsch hinzufügen",
             style=discord.ButtonStyle.success,
             custom_id=(
                 f"aom:add:{self.event_id}:{category}"
@@ -428,7 +470,7 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
 
             lines.append(
-                f"{name} · 👍 {votes}"
+                f"{name}\u3000👍 {votes}"
             )
 
             if len(options) < MAX_SELECT_OPTIONS:

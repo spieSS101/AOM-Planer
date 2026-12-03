@@ -7,10 +7,7 @@ import uuid
 import discord
 from discord.ext import commands
 
-from aom_forms import (
-    AOMEventModal,
-    show_location_prompt
-)
+from aom_forms import AOMEventModal
 
 from aom_embeds import (
     create_event_layout,
@@ -471,27 +468,9 @@ class AOMPlaner(commands.Cog):
 
             return True
 
-        if not event_data.get("location_url"):
-
-            try:
-
-                prompt_created = await show_location_prompt(
-                    self,
-                    interaction,
-                    event_id
-                )
-
-                if prompt_created:
-
-                    return True
-
-            except Exception:
-
-                logger.exception(
-                    "Private Standortabfrage konnte "
-                    "nicht erstellt werden | Event: %s",
-                    event_id
-                )
+        # Keine private Standortabfrage und keine
+        # Bestätigungsnachricht nach erfolgreicher Erstellung.
+        # Die temporäre Interaktionsantwort wird entfernt.
 
         try:
 

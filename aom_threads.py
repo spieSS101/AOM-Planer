@@ -8,7 +8,6 @@ from aom_storage import AOMStorageError
 
 logger = logging.getLogger(__name__)
 
-
 THREAD_AUTO_ARCHIVE_DURATION = 1440
 MAX_THREAD_NAME_LENGTH = 100
 
@@ -160,208 +159,9 @@ async def get_event_thread(
     )
 
 
-def create_thread_reference_view(
-    guild_id,
-    event_data
-):
-
-    view = discord.ui.View(
-        timeout=None
-    )
-
-    view.add_item(
-        discord.ui.Button(
-            label="Zur Veranstaltung",
-            emoji="📅",
-            style=discord.ButtonStyle.link,
-            url=get_event_url(
-                guild_id,
-                event_data
-            )
-        )
-    )
-
-    return view
-
-
-def is_thread_reference_message(
-    planer,
-    message,
-    event_data
-):
-
-    if planer.bot.user is None:
-
-        return False
-
-    if message.author.id != planer.bot.user.id:
-
-        return False
-
-    expected_url = get_event_url(
-        message.guild.id,
-        event_data
-    )
-
-    return any(
-        getattr(component, "url", None)
-        == expected_url
-        for row in message.components
-        for component in getattr(
-            row,
-            "children",
-            []
-        )
-    )
-
-
-async def find_thread_reference_message(
-    planer,
-    thread,
-    event_data
-):
-
-    reference_id = event_data.get(
-        "thread_reference_message_id"
-    )
-
-    if reference_id:
-
-        try:
-
-            message = await thread.fetch_message(
-                reference_id
-            )
-
-            if is_thread_reference_message(
-                planer,
-                message,
-                event_data
-            ):
-
-                return message
-
-        except discord.NotFound:
-
-            pass
-
-    async for message in thread.history(
-        limit=None,
-        oldest_first=True
-    ):
-
-        if is_thread_reference_message(
-            planer,
-            message,
-            event_data
-        ):
-
-            return message
-
-    return None
-
-
-async def ensure_thread_reference(
-    planer,
-    thread,
-    event_data
-):
-
-    validate_event_thread(
-        thread,
-        event_data
-    )
-
-    message = await find_thread_reference_message(
-        planer,
-        thread,
-        event_data
-    )
-
-    event_name = discord.utils.escape_markdown(
-        get_thread_name(event_data)
-    )
-
-    content = (
-        f"## {event_name}\n"
-        "Hier könnt ihr euch zur Veranstaltung "
-        "austauschen.\n\n"
-        "Über den folgenden Button gelangt ihr "
-        "direkt zur Veranstaltungsübersicht."
-    )
-
-    view = create_thread_reference_view(
-        thread.guild.id,
-        event_data
-    )
-
-    was_archived = thread.archived
-    reopened = False
-
-    try:
-
-        if message is None or not message.pinned:
-
-            if thread.archived:
-
-                await thread.edit(
-                    archived=False,
-                    reason=(
-                        "Veranstaltungsverlinkung "
-                        "wiederherstellen"
-                    )
-                )
-
-                reopened = True
-
-        if message is None:
-
-            message = await thread.send(
-                content=content,
-                view=view,
-                allowed_mentions=(
-                    discord.AllowedMentions.none()
-                )
-            )
-
-        event_data[
-            "thread_reference_message_id"
-        ] = message.id
-
-        if not message.pinned:
-
-            await message.pin(
-                reason=(
-                    "Verlinkung zur "
-                    "AOM-Veranstaltung"
-                )
-            )
-
-        return message
-
-    finally:
-
-        if was_archived and reopened:
-
-            try:
-
-                await thread.edit(
-                    archived=True,
-                    reason=(
-                        "Ursprünglichen Archivstatus "
-                        "wiederherstellen"
-                    )
-                )
-
-            except discord.HTTPException:
-
-                logger.warning(
-                    "Archivstatus konnte nicht "
-                    "wiederhergestellt werden | "
-                    "Thread: %s",
-                    thread.id
-                )
-
+# ============================================================
+# VERANSTALTUNGSTHREAD ERSTELLEN
+# ============================================================
 
 async def ensure_event_thread(
     planer,
@@ -415,9 +215,8 @@ async def ensure_event_thread(
 
         except discord.HTTPException:
 
-            # Falls der Thread bereits erstellt wurde,
-            # beispielsweise vor einem Verbindungsabbruch,
-            # wird die vorhandene Zuordnung wiederhergestellt.
+            # Bereits vorhandene Threads wiederverwenden,
+            # um doppelte Threads zu verhindern.
 
             thread = await get_event_thread(
                 planer,
@@ -436,16 +235,11 @@ async def ensure_event_thread(
     event_data["guild_id"] = channel.guild.id
     event_data["thread_id"] = thread.id
 
-    # Die Threadzuordnung wird bereits vor dem
-    # Erstellen der Rückverlinkung gespeichert.
-
-    planer.save_events()
-
-    await ensure_thread_reference(
-        planer,
-        thread,
-        event_data
-    )
+    # Der Thread wird ausschließlich erstellt und
+    # der Veranstaltung zugeordnet.
+    #
+    # Es werden keine Nachrichten gesendet,
+    # angepinnt oder wiederhergestellt.
 
     planer.save_events()
 
@@ -458,6 +252,10 @@ async def ensure_event_thread(
 
     return thread
 
+
+# ============================================================
+# VERANSTALTUNGSTHREAD WIEDERHERSTELLEN
+# ============================================================
 
 async def restore_event_thread(
     planer,
@@ -489,6 +287,10 @@ async def restore_event_thread(
 
         return None
 
+
+# ============================================================
+# VERANSTALTUNGSTHREAD ENDGÜLTIG LÖSCHEN
+# ============================================================
 
 async def delete_event_thread(
     planer,

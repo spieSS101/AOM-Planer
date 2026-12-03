@@ -13,13 +13,79 @@ logger = logging.getLogger(__name__)
 
 BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
 
+FALLBACK_DAYS = 21
+
+
+def get_creation_date(event_data):
+
+    created_at = event_data.get("created_at")
+
+    if created_at:
+
+        creation_date = datetime.fromisoformat(
+            created_at
+        )
+
+        if creation_date.tzinfo is None:
+
+            creation_date = creation_date.replace(
+                tzinfo=timezone.utc
+            )
+
+        return creation_date.astimezone(
+            timezone.utc
+        )
+
+    # Kompatibilität mit älteren Veranstaltungen
+
+    message_id = event_data.get("message_id")
+
+    if message_id:
+
+        return discord.utils.snowflake_time(
+            int(message_id)
+        )
+
+    raise ValueError(
+        "Erstellungszeitpunkt konnte nicht ermittelt werden."
+    )
+
 
 def get_expiration_date(event_data):
 
-    latest_date = max(
-        datetime.strptime(date, "%d.%m.%Y")
-        for date in event_data["dates"]
-    )
+    valid_dates = []
+
+    unknown_dates = False
+
+    for value in event_data.get("dates", []):
+
+        try:
+
+            parsed_date = datetime.strptime(
+                value,
+                "%d.%m.%Y"
+            )
+
+            valid_dates.append(parsed_date)
+
+        except (ValueError, TypeError):
+
+            unknown_dates = True
+
+    # Freitext oder keine erkennbaren Termine:
+    # Löschung nach 21 Tagen
+
+    if unknown_dates or not valid_dates:
+
+        return (
+            get_creation_date(event_data)
+            + timedelta(days=FALLBACK_DAYS)
+        )
+
+    # Alle Termine sind eindeutig erkennbar:
+    # Löschung 48 Stunden nach Ende des letzten Tages
+
+    latest_date = max(valid_dates)
 
     end_of_day = (
         latest_date + timedelta(days=1)

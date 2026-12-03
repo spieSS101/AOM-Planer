@@ -25,6 +25,8 @@ from aom_votes import (
 from aom_wishes import open_wish_modal
 from aom_cleanup import AOMCleanup
 
+from aom_threads import restore_event_thread
+
 from aom_storage import (
     load_events,
     save_events,
@@ -260,6 +262,14 @@ class AOMPlaner(commands.Cog):
             None
         )
 
+        event_data["guild_id"] = interaction.guild_id
+
+        event_data["thread_id"] = None
+
+        event_data["thread_reference_message_id"] = None
+
+        thread_error = False
+
         async with self.event_lock:
 
             try:
@@ -374,12 +384,92 @@ class AOMPlaner(commands.Cog):
                 )
                 return False
 
+            # Die Veranstaltung ist jetzt dauerhaft
+            # gespeichert. Anschließend wird der
+            # zugehörige Thread erstellt.
+
+            try:
+
+                thread = await restore_event_thread(
+                    self,
+                    event_data,
+                    message=message
+                )
+
+                if thread is None:
+
+                    thread_error = True
+
+                    logger.warning(
+                        "Veranstaltungsthread konnte nicht "
+                        "vollständig eingerichtet werden | "
+                        "Event: %s",
+                        event_id
+                    )
+
+                if event_data.get("thread_id"):
+
+                    updated_layout = create_event_layout(
+                        self,
+                        event_data,
+                        page=0
+                    )
+
+                    await message.edit(
+                        view=updated_layout,
+                        allowed_mentions=(
+                            discord.AllowedMentions.none()
+                        )
+                    )
+
+            except (
+                discord.HTTPException,
+                AOMStorageError,
+                ValueError,
+                TypeError,
+                KeyError
+            ):
+
+                thread_error = True
+
+                logger.exception(
+                    "Threadverknüpfung konnte nicht "
+                    "vollständig eingerichtet werden | "
+                    "Event: %s",
+                    event_id
+                )
+
         logger.info(
             "Veranstaltung erstellt und gespeichert: "
             "%s | ID: %s",
             event_data["name"],
             event_id
         )
+
+        if thread_error:
+
+            try:
+
+                await interaction.edit_original_response(
+                    content=(
+                        "Die Veranstaltung wurde erstellt, "
+                        "aber der zugehörige Thread konnte "
+                        "nicht vollständig eingerichtet werden."
+                    )
+                )
+
+            except discord.HTTPException:
+
+                logger.warning(
+                    "Privater Threadfehler konnte "
+                    "nicht angezeigt werden."
+                )
+
+            # Die Fehlermeldung bleibt erhalten.
+            # Der Standortlink kann weiterhin über
+            # die Veranstaltung hinzugefügt werden.
+
+            return True
 
         if not event_data.get("location_url"):
 
@@ -527,4 +617,3 @@ async def setup(bot):
     await bot.add_cog(
         AOMPlaner(bot)
     )
-

@@ -1,3 +1,4 @@
+
 import logging
 
 from datetime import datetime, timezone, timedelta
@@ -8,6 +9,8 @@ from discord.ext import tasks
 
 from aom_storage import AOMStorageError
 from aom_location_edit import delete_location_message
+from aom_threads import delete_event_thread
+from aom_forms import close_location_prompt
 
 
 logger = logging.getLogger(__name__)
@@ -186,6 +189,12 @@ class AOMCleanup:
 
             return
 
+        message = None
+
+        # ====================================================
+        # VERANSTALTUNGSNACHRICHT ÜBERPRÜFEN
+        # ====================================================
+
         try:
 
             channel = self.planer.bot.get_channel(
@@ -213,7 +222,11 @@ class AOMCleanup:
                 event_data["message_id"]
             )
 
-            if message.author.id != self.planer.bot.user.id:
+            if (
+                self.planer.bot.user is None
+                or message.author.id
+                != self.planer.bot.user.id
+            ):
 
                 logger.warning(
                     "Automatische Löschung verweigert: "
@@ -231,9 +244,9 @@ class AOMCleanup:
 
                 return
 
-            await message.delete()
-
         except discord.NotFound:
+
+            message = None
 
             logger.info(
                 "Abgelaufene Veranstaltungsnachricht "
@@ -245,13 +258,45 @@ class AOMCleanup:
 
             logger.exception(
                 "Abgelaufene Veranstaltung konnte "
-                "nicht gelöscht werden: %s",
+                "nicht geladen werden: %s",
                 event_id
             )
 
             return
 
-        # Zugehörige Standortnachricht entfernen
+        # ====================================================
+        # ZUGEHÖRIGEN THREAD VOLLSTÄNDIG LÖSCHEN
+        # ====================================================
+
+        try:
+
+            await delete_event_thread(
+                self.planer,
+                event_data
+            )
+
+        except (
+            discord.HTTPException,
+            ValueError,
+            TypeError,
+            KeyError
+        ):
+
+            logger.exception(
+                "Zugehöriger Veranstaltungsthread "
+                "konnte nicht gelöscht werden | Event: %s",
+                event_id
+            )
+
+            # Die Veranstaltung bleibt gespeichert.
+            # Beim nächsten Durchlauf wird die
+            # Threadlöschung erneut versucht.
+
+            return
+
+        # ====================================================
+        # ALTE STANDORTNACHRICHT ENTFERNEN
+        # ====================================================
 
         try:
 
@@ -278,12 +323,54 @@ class AOMCleanup:
                 event_id
             )
 
-            # Veranstaltung vorerst gespeichert lassen,
-            # damit die Löschung erneut versucht werden kann.
-
             return
 
-        # Veranstaltung und zugehörige Daten entfernen
+        # ====================================================
+        # ÖFFENTLICHE VERANSTALTUNGSNACHRICHT LÖSCHEN
+        # ====================================================
+
+        if message is not None:
+
+            try:
+
+                await message.delete()
+
+            except discord.NotFound:
+
+                pass
+
+            except discord.HTTPException:
+
+                logger.exception(
+                    "Abgelaufene Veranstaltungsnachricht "
+                    "konnte nicht gelöscht werden: %s",
+                    event_id
+                )
+
+                return
+
+        # ====================================================
+        # PRIVATE STANDORTABFRAGE SCHLIESSEN
+        # ====================================================
+
+        try:
+
+            await close_location_prompt(
+                self.planer,
+                event_id
+            )
+
+        except discord.HTTPException:
+
+            logger.warning(
+                "Private Standortabfrage konnte "
+                "nicht geschlossen werden | Event: %s",
+                event_id
+            )
+
+        # ====================================================
+        # VERANSTALTUNGSDATEN DAUERHAFT ENTFERNEN
+        # ====================================================
 
         del self.planer.events[event_id]
 
@@ -304,8 +391,10 @@ class AOMCleanup:
             return
 
         logger.info(
-            "Veranstaltung inklusive zugehöriger "
-            "Standortnachricht automatisch gelöscht: %s | ID: %s",
+            "Veranstaltung inklusive Thread, "
+            "Threadnachrichten und zugehöriger "
+            "Standortnachricht automatisch gelöscht: "
+            "%s | ID: %s",
             event_data["name"],
             event_id
         )

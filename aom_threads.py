@@ -8,9 +8,20 @@ from aom_storage import AOMStorageError
 
 logger = logging.getLogger(__name__)
 
-THREAD_AUTO_ARCHIVE_DURATION = 1440
+THREAD_AUTO_ARCHIVE_DURATION = 10080
 MAX_THREAD_NAME_LENGTH = 100
 
+THREAD_REFERENCE_TEXT = (
+    "Hier ist Platz für gemeinsame Absprachen, "
+    "Ideen und offene Fragen."
+)
+
+THREAD_REFERENCE_BUTTON = "Zurück zur Übersicht"
+
+
+# ============================================================
+# THREADNAME UND VERLINKUNGEN
+# ============================================================
 
 def get_thread_name(event_data):
 
@@ -18,7 +29,9 @@ def get_thread_name(event_data):
         event_data.get("name") or "Veranstaltung"
     ).strip()
 
-    return name[:MAX_THREAD_NAME_LENGTH]
+    return (
+        name or "Veranstaltung"
+    )[:MAX_THREAD_NAME_LENGTH]
 
 
 def get_event_url(guild_id, event_data):
@@ -46,6 +59,10 @@ def get_thread_url(event_data):
     )
 
 
+# ============================================================
+# VERANSTALTUNGSKANAL ABRUFEN
+# ============================================================
+
 async def get_thread_channel(planer, event_data):
 
     channel_id = event_data["channel_id"]
@@ -70,12 +87,28 @@ async def get_thread_channel(planer, event_data):
             "Ungültiger Veranstaltungskanal."
         )
 
+    guild_id = event_data.get("guild_id")
+
+    if (
+        guild_id is not None
+        and channel.guild.id != guild_id
+    ):
+
+        raise ValueError(
+            "Ungültiger Discord-Server."
+        )
+
     return channel
 
 
+# ============================================================
+# THREADZUORDNUNG ÜBERPRÜFEN
+# ============================================================
+
 def validate_event_thread(
     thread,
-    event_data
+    event_data,
+    bot_user_id=None
 ):
 
     if not isinstance(thread, discord.Thread):
@@ -84,18 +117,17 @@ def validate_event_thread(
             "Der zugeordnete Kanal ist kein Thread."
         )
 
+    if thread.type != discord.ChannelType.public_thread:
+
+        raise ValueError(
+            "Der zugeordnete Thread ist nicht öffentlich."
+        )
+
     if thread.parent_id != event_data["channel_id"]:
 
         raise ValueError(
             "Der Thread befindet sich nicht im "
             "zugehörigen Veranstaltungskanal."
-        )
-
-    if thread.id != event_data["message_id"]:
-
-        raise ValueError(
-            "Der Thread gehört nicht zur "
-            "Veranstaltungsnachricht."
         )
 
     guild_id = event_data.get("guild_id")
@@ -110,13 +142,52 @@ def validate_event_thread(
             "zugehörigen Discord-Server."
         )
 
+    expected_thread_id = event_data.get("thread_id")
+
+    if (
+        expected_thread_id is not None
+        and thread.id != expected_thread_id
+    ):
+
+        raise ValueError(
+            "Ungültige Threadzuordnung."
+        )
+
+    if (
+        bot_user_id is not None
+        and thread.owner_id != bot_user_id
+    ):
+
+        raise ValueError(
+            "Der Thread wurde nicht vom AOM Planer erstellt."
+        )
+
     return thread
 
+
+# ============================================================
+# VORHANDENEN THREAD ABRUFEN
+# ============================================================
 
 async def get_event_thread(
     planer,
     event_data
 ):
+
+    if event_data["channel_id"] not in planer.channel_ids:
+
+        raise ValueError(
+            "Veranstaltungskanal nicht freigegeben."
+        )
+
+    if planer.bot.user is None:
+
+        raise ValueError(
+            "Der AOM Planer ist noch nicht angemeldet."
+        )
+
+    # Kompatibilität mit bisherigen Threads,
+    # die an einer Nachricht erstellt wurden.
 
     thread_id = (
         event_data.get("thread_id")
@@ -126,18 +197,6 @@ async def get_event_thread(
     if not thread_id:
 
         return None
-
-    if event_data["channel_id"] not in planer.channel_ids:
-
-        raise ValueError(
-            "Veranstaltungskanal nicht freigegeben."
-        )
-
-    if thread_id != event_data.get("message_id"):
-
-        raise ValueError(
-            "Ungültige Threadzuordnung."
-        )
 
     thread = planer.bot.get_channel(thread_id)
 
@@ -155,12 +214,334 @@ async def get_event_thread(
 
     return validate_event_thread(
         thread,
-        event_data
+        event_data,
+        bot_user_id=planer.bot.user.id
     )
 
 
 # ============================================================
-# VERANSTALTUNGSTHREAD ERSTELLEN
+# BUTTON ZUR VERANSTALTUNGSÜBERSICHT
+# ============================================================
+
+def create_thread_reference_view(
+    guild_id,
+    event_data
+):
+
+    view = discord.ui.View(
+        timeout=None
+    )
+
+    view.add_item(
+        discord.ui.Button(
+            label=THREAD_REFERENCE_BUTTON,
+            style=discord.ButtonStyle.link,
+            url=get_event_url(
+                guild_id,
+                event_data
+            )
+        )
+    )
+
+    return view
+
+
+# ============================================================
+# VORHANDENE VERLINKUNGSNACHRICHT ERKENNEN
+# ============================================================
+
+def is_thread_reference_message(
+    planer,
+    message,
+    event_data
+):
+
+    if planer.bot.user is None:
+
+        return False
+
+    if message.author.id != planer.bot.user.id:
+
+        return False
+
+    if message.guild is None:
+
+        return False
+
+    expected_url = get_event_url(
+        message.guild.id,
+        event_data
+    )
+
+    return any(
+        getattr(component, "url", None)
+        == expected_url
+        for row in message.components
+        for component in getattr(
+            row,
+            "children",
+            []
+        )
+    )
+
+
+async def find_thread_reference_message(
+    planer,
+    thread,
+    event_data
+):
+
+    reference_id = event_data.get(
+        "thread_reference_message_id"
+    )
+
+    if reference_id:
+
+        try:
+
+            message = await thread.fetch_message(
+                reference_id
+            )
+
+            if is_thread_reference_message(
+                planer,
+                message,
+                event_data
+            ):
+
+                return message
+
+        except discord.NotFound:
+
+            pass
+
+    async for message in thread.history(
+        limit=None,
+        oldest_first=True
+    ):
+
+        if is_thread_reference_message(
+            planer,
+            message,
+            event_data
+        ):
+
+            return message
+
+    return None
+
+
+# ============================================================
+# VERLINKUNGSNACHRICHT ERSTELLEN UND ANPINNEN
+# ============================================================
+
+async def ensure_thread_reference(
+    planer,
+    thread,
+    event_data
+):
+
+    validate_event_thread(
+        thread,
+        event_data,
+        bot_user_id=planer.bot.user.id
+    )
+
+    message = await find_thread_reference_message(
+        planer,
+        thread,
+        event_data
+    )
+
+    view = create_thread_reference_view(
+        thread.guild.id,
+        event_data
+    )
+
+    needs_update = False
+
+    if message is not None:
+
+        button_labels = [
+            getattr(component, "label", None)
+            for row in message.components
+            for component in getattr(
+                row,
+                "children",
+                []
+            )
+        ]
+
+        needs_update = (
+            message.content != THREAD_REFERENCE_TEXT
+            or THREAD_REFERENCE_BUTTON not in button_labels
+        )
+
+    needs_write = (
+        message is None
+        or needs_update
+        or not message.pinned
+    )
+
+    was_archived = thread.archived
+    reopened = False
+
+    try:
+
+        if needs_write and thread.archived:
+
+            thread = await thread.edit(
+                archived=False,
+                reason=(
+                    "AOM-Verlinkung wiederherstellen"
+                )
+            )
+
+            reopened = True
+
+        if message is None:
+
+            message = await thread.send(
+                content=THREAD_REFERENCE_TEXT,
+                view=view,
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
+            )
+
+        elif needs_update:
+
+            message = await message.edit(
+                content=THREAD_REFERENCE_TEXT,
+                view=view,
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
+            )
+
+        event_data[
+            "thread_reference_message_id"
+        ] = message.id
+
+        planer.save_events()
+
+        if not message.pinned:
+
+            await message.pin(
+                reason=(
+                    "Verlinkung zur "
+                    "AOM-Veranstaltungsübersicht"
+                )
+            )
+
+        return message
+
+    finally:
+
+        if was_archived and reopened:
+
+            try:
+
+                await thread.edit(
+                    archived=True,
+                    reason=(
+                        "Ursprünglichen Archivstatus "
+                        "wiederherstellen"
+                    )
+                )
+
+            except discord.HTTPException:
+
+                logger.warning(
+                    "Archivstatus konnte nicht "
+                    "wiederhergestellt werden | "
+                    "Thread: %s",
+                    thread.id
+                )
+
+
+# ============================================================
+# NICHT GESPEICHERTEN THREAD WIEDERFINDEN
+# ============================================================
+
+async def find_unregistered_event_thread(
+    planer,
+    channel,
+    event_data
+):
+
+    expected_name = get_thread_name(event_data)
+
+    candidates = {}
+
+    active_threads = await channel.guild.active_threads()
+
+    for thread in active_threads:
+
+        if (
+            thread.parent_id == channel.id
+            and thread.type
+            == discord.ChannelType.public_thread
+            and thread.owner_id == planer.bot.user.id
+            and thread.name == expected_name
+        ):
+
+            candidates[thread.id] = thread
+
+    async for thread in channel.archived_threads(
+        private=False,
+        limit=None
+    ):
+
+        if (
+            thread.type
+            == discord.ChannelType.public_thread
+            and thread.owner_id == planer.bot.user.id
+            and thread.name == expected_name
+        ):
+
+            candidates[thread.id] = thread
+
+    matching_threads = []
+
+    for thread in candidates.values():
+
+        reference = await find_thread_reference_message(
+            planer,
+            thread,
+            event_data
+        )
+
+        if reference is not None:
+
+            matching_threads.append(
+                (thread, reference)
+            )
+
+    if len(matching_threads) > 1:
+
+        raise ValueError(
+            "Mehrere Threads wurden derselben "
+            "Veranstaltung zugeordnet."
+        )
+
+    if not matching_threads:
+
+        return None
+
+    thread, reference = matching_threads[0]
+
+    event_data["thread_id"] = thread.id
+
+    event_data[
+        "thread_reference_message_id"
+    ] = reference.id
+
+    return thread
+
+
+# ============================================================
+# EIGENSTÄNDIGEN ÖFFENTLICHEN THREAD ERSTELLEN
 # ============================================================
 
 async def ensure_event_thread(
@@ -199,52 +580,64 @@ async def ensure_event_thread(
 
     if thread is None:
 
-        try:
+        event_data["thread_id"] = None
 
-            thread = await message.create_thread(
-                name=get_thread_name(
-                    event_data
-                ),
-                auto_archive_duration=(
-                    THREAD_AUTO_ARCHIVE_DURATION
-                ),
-                reason=(
-                    "Thread für AOM-Veranstaltung"
-                )
-            )
+        event_data[
+            "thread_reference_message_id"
+        ] = None
 
-        except discord.HTTPException:
+        thread = await find_unregistered_event_thread(
+            planer,
+            channel,
+            event_data
+        )
 
-            # Bereits vorhandene Threads wiederverwenden,
-            # um doppelte Threads zu verhindern.
+    if thread is None:
 
-            thread = await get_event_thread(
-                planer,
+        # Eigenständiger öffentlicher Thread.
+        #
+        # Der Thread wird direkt unter dem Textkanal
+        # erstellt und nicht an die Eventnachricht
+        # angehängt.
+
+        thread = await channel.create_thread(
+            name=get_thread_name(
                 event_data
+            ),
+            type=discord.ChannelType.public_thread,
+            auto_archive_duration=(
+                THREAD_AUTO_ARCHIVE_DURATION
+            ),
+            reason=(
+                "Öffentlicher Chat für "
+                "AOM-Veranstaltung"
             )
-
-            if thread is None:
-
-                raise
+        )
 
     validate_event_thread(
         thread,
-        event_data
+        event_data,
+        bot_user_id=planer.bot.user.id
     )
 
     event_data["guild_id"] = channel.guild.id
     event_data["thread_id"] = thread.id
 
-    # Der Thread wird ausschließlich erstellt und
-    # der Veranstaltung zugeordnet.
-    #
-    # Es werden keine Nachrichten gesendet,
-    # angepinnt oder wiederhergestellt.
+    # Die Zuordnung wird vor der Begrüßungsnachricht
+    # dauerhaft gespeichert.
+
+    planer.save_events()
+
+    await ensure_thread_reference(
+        planer,
+        thread,
+        event_data
+    )
 
     planer.save_events()
 
     logger.info(
-        "Veranstaltungsthread verfügbar | "
+        "Öffentlicher Veranstaltungsthread verfügbar | "
         "Event: %s | Thread: %s",
         event_data["event_id"],
         thread.id
@@ -302,7 +695,28 @@ async def delete_event_thread(
         event_data
     )
 
+    if thread is None:
+
+        channel = await get_thread_channel(
+            planer,
+            event_data
+        )
+
+        event_data["thread_id"] = None
+
+        thread = await find_unregistered_event_thread(
+            planer,
+            channel,
+            event_data
+        )
+
     if thread is not None:
+
+        validate_event_thread(
+            thread,
+            event_data,
+            bot_user_id=planer.bot.user.id
+        )
 
         try:
 

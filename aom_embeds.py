@@ -17,7 +17,7 @@ CLEAR_VOTES_VALUE = "__clear_votes__"
 
 
 # ============================================================
-# FESTE DESIGNABSTÄNDE
+# DESIGN UND FESTE ABSTÄNDE
 # ============================================================
 
 SMALL_SPACE = "\n\n"
@@ -26,7 +26,7 @@ MEDIUM_SPACE = "\n\u200b\n"
 
 LARGE_SPACE = "\n\u200b\n\u200b\n"
 
-CATEGORY_SPACE = "\u200b\n\u200b\n"
+EXTRA_LARGE_SPACE = "\n\u200b\n\u200b\n\u200b\n"
 
 
 WEEKDAYS = (
@@ -356,9 +356,6 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         self.add_item(self.container)
 
-        # Feste Reihenfolge.
-        # Keine dynamische Abstandsberechnung mehr.
-
         self.build_header()
 
         self.build_location()
@@ -377,6 +374,19 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         self.container.add_item(
             discord.ui.TextDisplay(content)
+        )
+
+    def add_space(self, large=False):
+
+        self.container.add_item(
+            discord.ui.Separator(
+                visible=False,
+                spacing=(
+                    discord.SeparatorSpacing.large
+                    if large
+                    else discord.SeparatorSpacing.small
+                )
+            )
         )
 
     # ========================================================
@@ -403,12 +413,45 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # STANDORTBEARBEITUNG UND KARTENLINKS
+    # KARTENLINKS UND STANDORTBEARBEITUNG
     # ========================================================
 
     def build_location(self):
 
         event = self.event_data
+
+        google_url = event.get("google_maps")
+        apple_url = event.get("apple_maps")
+
+        # Alle drei Buttons links untereinander.
+
+        if google_url:
+
+            google_button = discord.ui.Button(
+                label="Google Maps",
+                style=discord.ButtonStyle.link,
+                url=google_url
+            )
+
+            self.container.add_item(
+                discord.ui.ActionRow(
+                    google_button
+                )
+            )
+
+        if apple_url:
+
+            apple_button = discord.ui.Button(
+                label="Apple Karten",
+                style=discord.ButtonStyle.link,
+                url=apple_url
+            )
+
+            self.container.add_item(
+                discord.ui.ActionRow(
+                    apple_button
+                )
+            )
 
         location_button = discord.ui.Button(
             label=(
@@ -443,39 +486,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
         )
 
-        google_url = event.get("google_maps")
-        apple_url = event.get("apple_maps")
-
-        if google_url:
-
-            self.container.add_item(
-                discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        "\u200b"
-                    ),
-                    accessory=discord.ui.Button(
-                        label="Google Maps",
-                        style=discord.ButtonStyle.link,
-                        url=google_url
-                    )
-                )
-            )
-
-        if apple_url:
-
-            self.container.add_item(
-                discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        "\u200b"
-                    ),
-                    accessory=discord.ui.Button(
-                        label="Apple Karten",
-                        style=discord.ButtonStyle.link,
-                        url=apple_url
-                    )
-                )
-            )
-
     # ========================================================
     # TERMINABSTIMMUNG
     # ========================================================
@@ -487,13 +497,19 @@ class AOMEventLayout(discord.ui.LayoutView):
             key=date_sort_key
         )
 
+        # Hauptüberschrift und Termine sind getrennt,
+        # damit der Abstand zuverlässig dargestellt wird.
+
+        self.add_text(
+            "\u200b\n"
+            "# 📅 Terminabstimmung"
+        )
+
         if not dates:
 
             self.add_text(
                 "\u200b\n"
-                "## 📅 Terminabstimmung"
-                + SMALL_SPACE
-                + "*Keine Terminvorschläge vorhanden.*"
+                "*Keine Terminvorschläge vorhanden.*"
             )
 
             return
@@ -557,13 +573,8 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
         )
 
-        # Mehr Abstand zwischen Überschrift,
-        # Terminvorschlägen und Dropdown.
-
         self.add_text(
             "\u200b\n"
-            "## 📅 Terminabstimmung"
-            + SMALL_SPACE
             + SMALL_SPACE.join(lines)
             + "\n\u200b"
         )
@@ -636,18 +647,15 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.event_data["location"]
         )
 
-        # Uhrzeit und Ort erhalten mehr Abstand
-        # zueinander, während die übrigen Abstände
-        # im oberen Bereich reduziert werden.
+        # Uhrzeit und Ort etwas größer.
+        # Beide Angaben stehen näher beieinander.
 
         self.add_text(
             "\u200b\n"
-            + f"**🕒 Uhrzeit:** {event_time}"
-            + SMALL_SPACE
-            + f"**📍 Ort:** {location}"
-            + MEDIUM_SPACE
-            + "## 👥 Teilnahme"
-            + "\n\u200b"
+            + f"### 🕒 Uhrzeit: {event_time}\n"
+            + f"### 📍 Ort: {location}"
+            + LARGE_SPACE
+            + "# 👥 Teilnahme"
         )
 
         attendees = self.event_data.get(
@@ -732,12 +740,23 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_wishes(self):
 
+        # Großer fester Abstand zur Teilnahme.
+
         self.add_text(
-            CATEGORY_SPACE
-            + "## 🛒 Was wird benötigt?"
+            "\u200b\n\u200b\n\u200b\n"
+            "# 🛒 Was wird benötigt?"
+            + MEDIUM_SPACE
+            + "\u200b"
         )
 
-        for category in WISH_CATEGORIES:
+        for index, category in enumerate(WISH_CATEGORIES):
+
+            # Fester Abstand zwischen den Kategorien.
+            # Unabhängig von der Anzahl der Wünsche.
+
+            if index > 0:
+
+                self.add_space(large=True)
 
             self.build_category(category)
 
@@ -754,9 +773,11 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
         )
 
+        # Die Kategorieüberschrift ist jetzt
+        # selbst der grüne Button.
+
         add_button = discord.ui.Button(
-            label="Wunsch hinzufügen",
-            emoji="➕",
+            label=f"+ {WISH_CATEGORIES[category]}",
             style=discord.ButtonStyle.success,
             custom_id=(
                 f"aom:add:{self.event_id}:{category}"
@@ -772,6 +793,12 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
 
         add_button.callback = add_callback
+
+        self.container.add_item(
+            discord.ui.ActionRow(
+                add_button
+            )
+        )
 
         lines = []
         options = []
@@ -800,51 +827,26 @@ class AOMEventLayout(discord.ui.LayoutView):
                     )
                 )
 
-        heading = (
-            f"### {WISH_CATEGORIES[category]}"
-        )
-
-        # Der Abstand ist fester Bestandteil
-        # jeder Kategorie.
+        # Fester Abstand unter dem Kategoriebutton.
         #
-        # Er bleibt auch dann erhalten, wenn
-        # ein Dropdown hinzugefügt wird.
+        # Mehr Platz zwischen einzelnen Wünschen.
+        #
+        # Kein zusätzlicher Leerraum nach dem
+        # letzten Wunsch vor dem Dropdown.
 
         if lines:
 
-            content = (
-                CATEGORY_SPACE
-                + heading
-                + SMALL_SPACE
-                + "\n".join(lines)
-                + "\n\u200b"
+            self.add_text(
+                "\u200b\n"
+                + SMALL_SPACE.join(lines)
             )
 
         else:
 
-            content = (
-                CATEGORY_SPACE
-                + heading
-                + SMALL_SPACE
-                + "*Noch keine Wünsche vorhanden.*"
+            self.add_text(
+                "\u200b\n"
+                "*Noch keine Wünsche vorhanden.*"
             )
-
-        # Fester Abschlussabstand nach der letzten
-        # Kategorie, vor den Verwaltungsbuttons.
-        #
-        # Bei einer belegten Kategorie liegt
-        # dieser Abstand vor dem Dropdown.
-
-        if category == "other":
-
-            content += MEDIUM_SPACE
-
-        self.container.add_item(
-            discord.ui.Section(
-                discord.ui.TextDisplay(content),
-                accessory=add_button
-            )
-        )
 
         if sorted_wishes:
 
@@ -903,6 +905,11 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_management(self):
 
+        # Großer Abstand zwischen dem letzten
+        # Wunschbereich und den Verwaltungsbuttons.
+
+        self.add_space(large=True)
+
         votes_button = discord.ui.Button(
             label="Stimmen",
             emoji="👥",
@@ -913,7 +920,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         wishes_button = discord.ui.Button(
-            label="Wünsche verwalten",
+            label="Wünsche",
             emoji="⚙️",
             style=discord.ButtonStyle.secondary,
             custom_id=(
@@ -922,7 +929,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         time_button = discord.ui.Button(
-            label="Uhrzeit bearbeiten",
+            label="Uhrzeit",
             emoji="🕒",
             style=discord.ButtonStyle.secondary,
             custom_id=(
@@ -931,7 +938,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         delete_button = discord.ui.Button(
-            label="Event löschen",
+            label="Löschen",
             emoji="🗑️",
             style=discord.ButtonStyle.danger,
             custom_id=(
@@ -1047,14 +1054,16 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         creator_id = self.event_data["creator_id"]
 
+        # Direkt unter den Verwaltungsbuttons.
+        # Ersteller steht ganz unten.
+
         self.add_text(
-            CATEGORY_SPACE
-            + f"-# Erstellt von <@{creator_id}>\n"
-            + f"-# Automatische Löschung: "
+            "-# Automatische Löschung: "
             + deletion_date.strftime(
                 "%d.%m.%Y, %H:%M Uhr"
             )
-            + "\n\u200b"
+            + "\n"
+            + f"-# Erstellt von <@{creator_id}>"
         )
 
 

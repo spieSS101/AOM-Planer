@@ -17,7 +17,7 @@ class AOMEventModal(discord.ui.Modal):
 
     event_name = discord.ui.TextInput(
         label="Veranstaltungsname",
-        placeholder="Stammtisch Dezember",
+        placeholder="z.B. Geburtstag, Kneipenabend, Fußballspiel...",
         max_length=100,
         required=True
     )

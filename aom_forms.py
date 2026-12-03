@@ -1,9 +1,18 @@
+import logging
+
 from datetime import datetime, timezone
 
 import discord
 
 from aom_dates import parse_date
-from aom_location import convert_location_url, LocationError
+
+from aom_location import (
+    convert_location_url,
+    LocationError
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 def sort_dates(values):
@@ -42,13 +51,17 @@ class AOMEventModal(discord.ui.Modal):
 
     def __init__(self, on_complete):
 
-        super().__init__(title="Veranstaltung erstellen")
+        super().__init__(
+            title="Veranstaltung erstellen"
+        )
 
         self.on_complete = on_complete
 
     event_name = discord.ui.TextInput(
         label="Veranstaltungsname",
-        placeholder="z.B. Geburtstag, Kneipenabend, Fußballspiel...",
+        placeholder=(
+            "z.B. Geburtstag, Kneipenabend, Fußballspiel..."
+        ),
         max_length=100,
         required=True
     )
@@ -63,7 +76,10 @@ class AOMEventModal(discord.ui.Modal):
 
     dates = discord.ui.TextInput(
         label="Terminvorschläge",
-        placeholder="z.B. Freitag, 12.12.2026 oder nächstes Wochenende",
+        placeholder=(
+            "z.B. Freitag, 12.12.2026 "
+            "oder nächstes Wochenende"
+        ),
         style=discord.TextStyle.paragraph,
         max_length=500,
         required=True
@@ -71,7 +87,9 @@ class AOMEventModal(discord.ui.Modal):
 
     event_time = discord.ui.TextInput(
         label="Uhrzeit (optional)",
-        placeholder="Kann auch später hinzugefügt werden",
+        placeholder=(
+            "Kann auch später hinzugefügt werden"
+        ),
         max_length=100,
         required=False
     )
@@ -112,7 +130,9 @@ class AOMEventModal(discord.ui.Modal):
 
                 seen_dates.add(normalized)
 
-                valid_dates.append(parsed_date)
+                valid_dates.append(
+                    parsed_date
+                )
 
         event_data = {
             "name": self.event_name.value.strip(),
@@ -146,50 +166,102 @@ class AOMEventModal(discord.ui.Modal):
             )
             return
 
+        view = AOMLocationView(
+            event_data,
+            self.on_complete,
+            interaction
+        )
+
         await interaction.response.send_message(
-            "**Möchtest du einen Standortlink hinzufügen?**\n\n"
-            "Füge einen Google Maps- oder Apple Karten-Link ein. "
-            "Es wird automatisch ein Link "
-            "für beide Kartendienste erstellt.",
-            view=AOMLocationView(
-                event_data,
-                self.on_complete
-            ),
+            "**📍 Möchtest du einen Standortlink hinzufügen?**"
+            "\n\n"
+            "Du kannst einen Link von **Google Maps** "
+            "oder **Apple Karten** einfügen. "
+            "Der Link für den jeweils anderen "
+            "Kartendienst wird automatisch erstellt.",
+            view=view,
             ephemeral=True
         )
 
 
 class AOMLocationView(discord.ui.View):
 
-    def __init__(self, event_data, on_complete):
+    def __init__(
+        self,
+        event_data,
+        on_complete,
+        prompt_interaction
+    ):
 
         super().__init__(timeout=600)
 
         self.event_data = event_data
+
         self.on_complete = on_complete
+
+        self.prompt_interaction = prompt_interaction
+
         self.completed = False
+
         self.processing = False
 
     async def interaction_check(self, interaction):
 
-        if interaction.user.id != self.event_data["creator_id"]:
+        if (
+            interaction.user.id
+            != self.event_data["creator_id"]
+        ):
 
             await interaction.response.send_message(
                 "Dieses Formular gehört einem anderen Nutzer.",
                 ephemeral=True
             )
+
             return False
 
         return True
 
+    async def on_timeout(self):
+
+        if self.processing or self.completed:
+
+            return
+
+        await self.remove_prompt()
+
+    async def remove_prompt(self):
+
+        try:
+
+            await self.prompt_interaction.delete_original_response()
+
+        except discord.NotFound:
+
+            pass
+
+        except discord.HTTPException:
+
+            logger.warning(
+                "Private Standortabfrage konnte "
+                "nicht entfernt werden."
+            )
+
     @discord.ui.button(
-        label="Standortlink hinzufügen",
+        label="Link hinzufügen",
         emoji="📍",
         style=discord.ButtonStyle.primary
     )
-    async def add_location(self, interaction, button):
+    async def add_location(
+        self,
+        interaction,
+        button
+    ):
 
-        if self.completed or self.processing:
+        if (
+            self.completed
+            or self.processing
+            or self.is_finished()
+        ):
 
             await interaction.response.send_message(
                 "Diese Planung wird bereits verarbeitet "
@@ -203,77 +275,156 @@ class AOMLocationView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label="Ohne Link veröffentlichen",
+        label="Später hinzufügen",
         style=discord.ButtonStyle.secondary
     )
-    async def skip_location(self, interaction, button):
-
-        await self.finish(interaction, None)
-
-    async def finish(self, interaction, location_data):
+    async def skip_location(
+        self,
+        interaction,
+        button
+    ):
 
         if (
             self.completed
-            or self.is_finished()
             or self.processing
+            or self.is_finished()
         ):
 
-            message = (
+            await interaction.response.send_message(
                 "Diese Planung ist nicht mehr verfügbar "
-                "oder wird bereits verarbeitet."
+                "oder wird bereits verarbeitet.",
+                ephemeral=True
+            )
+            return
+
+        self.processing = True
+
+        try:
+
+            await interaction.response.defer(
+                ephemeral=True,
+                thinking=True
             )
 
-            if interaction.response.is_done():
+            await self.finish(
+                interaction,
+                None
+            )
 
-                await interaction.followup.send(
-                    message,
-                    ephemeral=True
+        finally:
+
+            self.processing = False
+
+    async def finish(
+        self,
+        interaction,
+        location_data
+    ):
+
+        if self.completed:
+
+            await interaction.edit_original_response(
+                content=(
+                    "Diese Veranstaltung wurde "
+                    "bereits veröffentlicht."
+                )
+            )
+            return
+
+        event_data = self.event_data.copy()
+
+        if location_data:
+
+            event_data.update({
+                "location_url": (
+                    location_data["original_url"]
+                ),
+                "google_maps": (
+                    location_data["google_maps"]
+                ),
+                "apple_maps": (
+                    location_data["apple_maps"]
+                ),
+                "latitude": (
+                    location_data["latitude"]
+                ),
+                "longitude": (
+                    location_data["longitude"]
+                )
+            })
+
+        event_data["created_at"] = (
+            datetime.now(timezone.utc).isoformat()
+        )
+
+        try:
+
+            success = await self.on_complete(
+                interaction,
+                event_data
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Veranstaltung konnte nicht "
+                "vollständig verarbeitet werden."
+            )
+
+            try:
+
+                await interaction.edit_original_response(
+                    content=(
+                        "Bei der Veröffentlichung ist "
+                        "ein unerwarteter Fehler aufgetreten."
+                        "\n\n"
+                        "Bitte prüfe zuerst, ob die Veranstaltung "
+                        "bereits im Kanal vorhanden ist."
+                    )
                 )
 
-            else:
+            except discord.HTTPException:
 
-                await interaction.response.send_message(
-                    message,
-                    ephemeral=True
-                )
+                pass
+
+            self.stop()
+
+            await self.remove_prompt()
+
+            return
+
+        if not success:
+
+            if self.is_finished():
+
+                await self.remove_prompt()
 
             return
 
         self.completed = True
 
-        if location_data:
-
-            self.event_data.update({
-                "location_url": location_data["original_url"],
-                "google_maps": location_data["google_maps"],
-                "apple_maps": location_data["apple_maps"],
-                "latitude": location_data["latitude"],
-                "longitude": location_data["longitude"]
-            })
-
-        self.event_data["created_at"] = datetime.now(
-            timezone.utc
-        ).isoformat()
-
         self.stop()
 
-        await self.on_complete(
-            interaction,
-            self.event_data
-        )
+        await self.remove_prompt()
 
 
 class AOMLocationModal(discord.ui.Modal):
 
     def __init__(self, parent_view):
 
-        super().__init__(title="Standortlink hinzufügen")
+        super().__init__(
+            title="Standortlink hinzufügen"
+        )
 
         self.parent_view = parent_view
 
     location_url = discord.ui.TextInput(
         label="Google Maps oder Apple Karten",
-        placeholder="https://maps.app.goo.gl/... oder maps.apple.com",
+        placeholder=(
+            "https://maps.app.goo.gl/... "
+            "oder https://maps.apple.com/..."
+        ),
+        style=discord.TextStyle.paragraph,
         max_length=2000,
         required=True
     )
@@ -286,7 +437,8 @@ class AOMLocationModal(discord.ui.Modal):
             view.completed
             or view.processing
             or view.is_finished()
-            or interaction.user.id != view.event_data["creator_id"]
+            or interaction.user.id
+            != view.event_data["creator_id"]
         ):
 
             await interaction.response.send_message(
@@ -304,24 +456,38 @@ class AOMLocationModal(discord.ui.Modal):
                 thinking=True
             )
 
-            location_data = await convert_location_url(
-                self.location_url.value.strip()
-            )
+            try:
 
-        except LocationError as error:
+                location_data = await convert_location_url(
+                    self.location_url.value.strip()
+                )
 
-            await interaction.followup.send(
-                f"**Standort konnte nicht verarbeitet werden.**\n\n"
-                f"{error}\n\n"
-                "Du kannst über die vorherige Nachricht "
-                "einen anderen Link eingeben oder "
-                "ohne Standortlink fortfahren.",
-                ephemeral=True
+            except LocationError as error:
+
+                await interaction.edit_original_response(
+                    content=(
+                        "**Standort konnte nicht verarbeitet werden.**"
+                        f"\n\n{error}"
+                        "\n\n"
+                        "Du kannst über die vorherige "
+                        "Standortabfrage einen anderen Link "
+                        "eingeben oder den Link später hinzufügen."
+                    )
+                )
+                return
+
+            await view.finish(
+                interaction,
+                location_data
             )
-            return
 
         finally:
 
             view.processing = False
 
-        await view.finish(interaction, location_data)
+            if (
+                view.is_finished()
+                and not view.completed
+            ):
+
+                await view.remove_prompt()

@@ -758,11 +758,11 @@ class AOMEventLayout(discord.ui.LayoutView):
         # der Überschrift und dem Alkoholbutton.
 
         self.add_text(
-            "\u200b\n\u200b\n\u200b\n"
+            "\u200b\n\u200b\n\u200b\n\u200b\n\u200b\n"
             "# 🛒 Was wird benötigt?"
             + "\n\u200b"
-        )
-
+        ) 
+        
         for index, category in enumerate(WISH_CATEGORIES):
 
             if index > 0:

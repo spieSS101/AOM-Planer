@@ -1,8 +1,10 @@
 import logging
+from copy import deepcopy
 
 import discord
 
 from aom_embeds import create_event_layout
+from aom_forms import MAX_TIME_LENGTH
 from aom_storage import AOMStorageError
 
 
@@ -43,7 +45,7 @@ class AOMTimeModal(discord.ui.Modal):
             label="Uhrzeit",
             placeholder="z.B. 20 Uhr, Abends, Ganztägig",
             default=current_time or None,
-            max_length=100,
+            max_length=MAX_TIME_LENGTH,
             required=False
         )
 
@@ -84,7 +86,8 @@ async def open_time_modal(
         return
 
     if (
-        interaction.channel_id != event_data["channel_id"]
+        interaction.channel_id not in planer.channel_ids
+        or interaction.channel_id != event_data["channel_id"]
         or interaction.message is None
         or interaction.message.id != event_data["message_id"]
     ):
@@ -126,6 +129,18 @@ async def update_event_time(
         thinking=True
     )
 
+    new_time = new_time.strip()
+
+    if len(new_time) > MAX_TIME_LENGTH:
+
+        await interaction.edit_original_response(
+            content=(
+                "Die Uhrzeit darf maximal "
+                f"{MAX_TIME_LENGTH} Zeichen enthalten."
+            )
+        )
+        return
+
     async with planer.event_lock:
 
         event_data = planer.events.get(event_id)
@@ -133,52 +148,70 @@ async def update_event_time(
         if event_data is None:
 
             await interaction.edit_original_response(
-                content="Diese Veranstaltung existiert nicht mehr."
+                content=(
+                    "Diese Veranstaltung existiert nicht mehr."
+                )
             )
             return
 
-        if interaction.channel_id != event_data["channel_id"]:
+        if (
+            interaction.channel_id not in planer.channel_ids
+            or interaction.channel_id != event_data["channel_id"]
+        ):
 
             await interaction.edit_original_response(
-                content="Diese Veranstaltung ist ungültig."
+                content=(
+                    "Diese Veranstaltung ist ungültig."
+                )
             )
             return
 
         if not can_edit_time(interaction, event_data):
 
             await interaction.edit_original_response(
-                content="Du darfst die Uhrzeit nicht bearbeiten."
+                content=(
+                    "Du darfst die Uhrzeit nicht bearbeiten."
+                )
             )
             return
 
-        previous_time = event_data.get("time", "")
-        previous_page = event_data.get("page", 0)
+        previous_data = deepcopy(event_data)
 
         event_data["time"] = new_time
+
+        event_data["page"] = 0
 
         try:
 
             layout = create_event_layout(
                 planer,
                 event_data,
-                page=previous_page
+                page=0
             )
 
-            event_data["page"] = layout.page
+        except ValueError as error:
 
-            planer.save_events()
+            event_data.clear()
 
-        except (AOMStorageError, ValueError):
+            event_data.update(
+                previous_data
+            )
 
-            event_data["time"] = previous_time
-            event_data["page"] = previous_page
-
-            logger.exception(
-                "Uhrzeit konnte nicht gespeichert werden."
+            logger.warning(
+                "Uhrzeitänderung wegen Layoutlimit "
+                "abgelehnt | Event: %s | Grund: %s",
+                event_id,
+                error
             )
 
             await interaction.edit_original_response(
-                content="Die Uhrzeit konnte nicht gespeichert werden."
+                content=(
+                    "Die Uhrzeit konnte nicht geändert werden."
+                    "\n\n"
+                    f"{error}"
+                    "\n\n"
+                    "Bitte versuche es mit einer kürzeren Eingabe."
+                )
             )
             return
 
@@ -194,33 +227,132 @@ async def update_event_time(
                     event_data["channel_id"]
                 )
 
+            if not isinstance(
+                channel,
+                discord.TextChannel
+            ):
+
+                raise ValueError(
+                    "Ungültiger Veranstaltungskanal."
+                )
+
             message = await channel.fetch_message(
                 event_data["message_id"]
             )
 
-            await message.edit(
-                view=layout,
-                allowed_mentions=discord.AllowedMentions.none()
-            )
+            if (
+                message.author.id != planer.bot.user.id
+                or planer.is_start_message(message)
+            ):
+
+                raise ValueError(
+                    "Ungültige Veranstaltungsnachricht."
+                )
 
         except (discord.HTTPException, ValueError):
 
+            event_data.clear()
+
+            event_data.update(
+                previous_data
+            )
+
             logger.exception(
-                "Gespeicherte Uhrzeit konnte "
-                "in Discord nicht angezeigt werden."
+                "Veranstaltungsnachricht konnte "
+                "nicht geladen werden."
             )
 
             await interaction.edit_original_response(
                 content=(
-                    "Die Uhrzeit wurde gespeichert, "
-                    "aber die öffentliche Übersicht "
-                    "konnte nicht aktualisiert werden."
+                    "Die Veranstaltungsnachricht konnte "
+                    "nicht geladen werden. "
+                    "Die Uhrzeit wurde nicht geändert."
+                )
+            )
+            return
+
+        try:
+
+            planer.save_events()
+
+        except AOMStorageError:
+
+            event_data.clear()
+
+            event_data.update(
+                previous_data
+            )
+
+            logger.exception(
+                "Uhrzeit konnte nicht gespeichert werden."
+            )
+
+            await interaction.edit_original_response(
+                content=(
+                    "Die Uhrzeit konnte nicht dauerhaft "
+                    "gespeichert werden."
+                )
+            )
+            return
+
+        try:
+
+            await message.edit(
+                view=layout,
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
+            )
+
+        except (discord.HTTPException, ValueError):
+
+            event_data.clear()
+
+            event_data.update(
+                previous_data
+            )
+
+            try:
+
+                planer.save_events()
+
+            except AOMStorageError:
+
+                logger.exception(
+                    "Vorherige Uhrzeit konnte nicht "
+                    "dauerhaft wiederhergestellt werden."
+                )
+
+                await interaction.edit_original_response(
+                    content=(
+                        "Die öffentliche Übersicht konnte "
+                        "nicht aktualisiert werden. "
+                        "Auch das Zurücksetzen der gespeicherten "
+                        "Änderung ist fehlgeschlagen."
+                    )
+                )
+                return
+
+            logger.exception(
+                "Veranstaltungsnachricht konnte "
+                "nicht aktualisiert werden."
+            )
+
+            await interaction.edit_original_response(
+                content=(
+                    "Die öffentliche Übersicht konnte "
+                    "nicht aktualisiert werden. "
+                    "Die vorherige Uhrzeit wurde "
+                    "wiederhergestellt."
                 )
             )
             return
 
         logger.info(
-            "Uhrzeit geändert | Event: %s | Nutzer: %s | Uhrzeit: %s",
+            "Uhrzeit geändert | "
+            "Event: %s | "
+            "Nutzer: %s | "
+            "Uhrzeit: %s",
             event_id,
             interaction.user.id,
             new_time or "Nicht festgelegt"

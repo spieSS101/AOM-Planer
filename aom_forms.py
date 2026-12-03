@@ -32,7 +32,7 @@ class AOMEventModal(discord.ui.Modal):
 
     dates = discord.ui.TextInput(
         label="Terminvorschläge",
-        placeholder="11.12.2026\n12.12.2026\n18.12.2026",
+        placeholder="TT.MM.JJJJ Welcher Tag?",
         style=discord.TextStyle.paragraph,
         max_length=200,
         required=True

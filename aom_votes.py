@@ -1,21 +1,26 @@
 import logging
+from copy import deepcopy
 
 import discord
 
-from aom_embeds import create_event_layout
+from aom_embeds import (
+    create_event_layout,
+    WISH_CATEGORIES
+)
+
 from aom_storage import AOMStorageError
 
 
 logger = logging.getLogger(__name__)
 
 
-async def toggle_vote(
+async def update_votes(
     planer,
     interaction,
     event_id,
-    date=None,
     category=None,
-    wish_id=None
+    selected_values=None,
+    toggle_value=None
 ):
 
     await interaction.response.defer()
@@ -44,82 +49,169 @@ async def toggle_vote(
             )
             return
 
-        if date is not None:
+        user_id = interaction.user.id
 
-            if date not in event_data["dates"]:
+        previous_data = deepcopy(event_data)
+
+        selected = {
+            str(value)
+            for value in (selected_values or [])
+        }
+
+        if category is None:
+
+            dates = event_data.get("dates", [])
+
+            valid_values = set(dates)
+
+            if toggle_value is not None:
+
+                if toggle_value not in valid_values:
+
+                    await interaction.followup.send(
+                        "Dieser Termin existiert nicht mehr.",
+                        ephemeral=True
+                    )
+                    return
+
+            elif not selected.issubset(valid_values):
 
                 await interaction.followup.send(
-                    "Dieser Termin existiert nicht mehr.",
+                    "Mindestens ein ausgewählter Termin "
+                    "existiert nicht mehr. "
+                    "Bitte stimme erneut ab.",
                     ephemeral=True
                 )
                 return
 
-            voters = event_data.setdefault(
+            date_votes = event_data.setdefault(
                 "date_votes", {}
-            ).setdefault(date, [])
+            )
+
+            for date in dates:
+
+                voters = date_votes.setdefault(
+                    date, []
+                )
+
+                if toggle_value is not None:
+
+                    if date != toggle_value:
+                        continue
+
+                    should_vote = user_id not in voters
+
+                else:
+
+                    should_vote = date in selected
+
+                voters[:] = [
+                    voter for voter in voters
+                    if voter != user_id
+                ]
+
+                if should_vote:
+
+                    voters.append(user_id)
 
         else:
+
+            if category not in WISH_CATEGORIES:
+
+                await interaction.followup.send(
+                    "Diese Wunschkategorie ist ungültig.",
+                    ephemeral=True
+                )
+                return
 
             wishes = event_data.get(
                 "wishes", {}
             ).get(category, [])
 
-            wish = next(
-                (
-                    wish for wish in wishes
-                    if wish["wish_id"] == wish_id
-                ),
-                None
-            )
+            valid_values = {
+                str(wish["wish_id"])
+                for wish in wishes
+            }
 
-            if wish is None:
+            if toggle_value is not None:
+
+                toggle_value = str(toggle_value)
+
+                if toggle_value not in valid_values:
+
+                    await interaction.followup.send(
+                        "Dieser Wunsch existiert nicht mehr.",
+                        ephemeral=True
+                    )
+                    return
+
+            elif not selected.issubset(valid_values):
 
                 await interaction.followup.send(
-                    "Dieser Wunsch existiert nicht mehr.",
+                    "Mindestens ein ausgewählter Wunsch "
+                    "existiert nicht mehr. "
+                    "Bitte stimme erneut ab.",
                     ephemeral=True
                 )
                 return
 
-            voters = wish.setdefault("votes", [])
+            for wish in wishes:
 
-        previous_votes = list(voters)
-        previous_page = event_data.get("page", 0)
+                wish_id = str(
+                    wish["wish_id"]
+                )
 
-        user_id = interaction.user.id
+                voters = wish.setdefault(
+                    "votes", []
+                )
 
-        if user_id in voters:
+                if toggle_value is not None:
 
-            voters.remove(user_id)
-            action = "zurückgezogen"
+                    if wish_id != toggle_value:
+                        continue
 
-        else:
+                    should_vote = user_id not in voters
 
-            voters.append(user_id)
-            action = "abgegeben"
+                else:
+
+                    should_vote = wish_id in selected
+
+                voters[:] = [
+                    voter for voter in voters
+                    if voter != user_id
+                ]
+
+                if should_vote:
+
+                    voters.append(user_id)
 
         try:
 
             layout = create_event_layout(
                 planer,
                 event_data,
-                page=previous_page
+                page=0
             )
 
-            event_data["page"] = layout.page
+            event_data["page"] = 0
 
             planer.save_events()
 
         except (AOMStorageError, ValueError):
 
-            voters[:] = previous_votes
-            event_data["page"] = previous_page
+            event_data.clear()
+
+            event_data.update(
+                previous_data
+            )
 
             logger.exception(
                 "Abstimmung konnte nicht gespeichert werden."
             )
 
             await interaction.followup.send(
-                "Deine Abstimmung konnte nicht gespeichert werden.",
+                "Deine Abstimmung konnte nicht "
+                "gespeichert werden.",
                 ephemeral=True
             )
             return
@@ -128,7 +220,9 @@ async def toggle_vote(
 
             await interaction.message.edit(
                 view=layout,
-                allowed_mentions=discord.AllowedMentions.none()
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
             )
 
         except (discord.HTTPException, ValueError):
@@ -139,7 +233,7 @@ async def toggle_vote(
             )
 
             await interaction.followup.send(
-                "Deine Stimme wurde gespeichert, "
+                "Deine Abstimmung wurde gespeichert, "
                 "aber die öffentliche Übersicht konnte "
                 "nicht aktualisiert werden.",
                 ephemeral=True
@@ -147,11 +241,46 @@ async def toggle_vote(
             return
 
         logger.info(
-            "Stimme %s | Event: %s | Nutzer: %s",
-            action,
+            "Abstimmung aktualisiert | "
+            "Event: %s | "
+            "Nutzer: %s | "
+            "Kategorie: %s",
             event_id,
-            user_id
+            user_id,
+            category or "dates"
         )
+
+
+async def set_date_votes(
+    planer,
+    interaction,
+    event_id,
+    selected_dates
+):
+
+    await update_votes(
+        planer,
+        interaction,
+        event_id,
+        selected_values=selected_dates
+    )
+
+
+async def set_wish_votes(
+    planer,
+    interaction,
+    event_id,
+    category,
+    selected_wish_ids
+):
+
+    await update_votes(
+        planer,
+        interaction,
+        event_id,
+        category=category,
+        selected_values=selected_wish_ids
+    )
 
 
 async def toggle_date_vote(
@@ -161,11 +290,11 @@ async def toggle_date_vote(
     date
 ):
 
-    await toggle_vote(
+    await update_votes(
         planer,
         interaction,
         event_id,
-        date=date
+        toggle_value=date
     )
 
 
@@ -177,10 +306,10 @@ async def toggle_wish_vote(
     wish_id
 ):
 
-    await toggle_vote(
+    await update_votes(
         planer,
         interaction,
         event_id,
         category=category,
-        wish_id=wish_id
+        toggle_value=wish_id
     )

@@ -1,3 +1,4 @@
+
 import logging
 
 from datetime import datetime, timezone
@@ -13,6 +14,15 @@ from aom_location import (
 
 
 logger = logging.getLogger(__name__)
+
+
+MAX_EVENT_NAME_LENGTH = 100
+MAX_DESCRIPTION_LENGTH = 500
+MAX_DATE_LENGTH = 100
+MAX_DATES = 10
+MAX_TIME_LENGTH = 100
+MAX_LOCATION_LENGTH = 150
+MAX_LOCATION_URL_LENGTH = 2000
 
 
 def sort_dates(values):
@@ -62,7 +72,7 @@ class AOMEventModal(discord.ui.Modal):
         placeholder=(
             "z.B. Geburtstag, Kneipenabend, Fußballspiel..."
         ),
-        max_length=100,
+        max_length=MAX_EVENT_NAME_LENGTH,
         required=True
     )
 
@@ -70,15 +80,15 @@ class AOMEventModal(discord.ui.Modal):
         label="Beschreibung",
         placeholder="Was steht an?",
         style=discord.TextStyle.paragraph,
-        max_length=500,
+        max_length=MAX_DESCRIPTION_LENGTH,
         required=True
     )
 
     dates = discord.ui.TextInput(
         label="Terminvorschläge",
         placeholder=(
-            "z.B. Freitag, 12.12.2026 "
-            "oder nächstes Wochenende"
+            "Ein Vorschlag pro Zeile, "
+            "z.B. Freitag oder 12.12.2026"
         ),
         style=discord.TextStyle.paragraph,
         max_length=500,
@@ -90,14 +100,14 @@ class AOMEventModal(discord.ui.Modal):
         placeholder=(
             "Kann auch später hinzugefügt werden"
         ),
-        max_length=100,
+        max_length=MAX_TIME_LENGTH,
         required=False
     )
 
     location = discord.ui.TextInput(
         label="Ort",
         placeholder="Adresse oder Treffpunkt",
-        max_length=150,
+        max_length=MAX_LOCATION_LENGTH,
         required=True
     )
 
@@ -109,10 +119,13 @@ class AOMEventModal(discord.ui.Modal):
             if line.strip()
         ]
 
-        if not 1 <= len(lines) <= 10:
+        if not 1 <= len(lines) <= MAX_DATES:
 
             await interaction.response.send_message(
-                "Bitte gib 1 bis 10 Terminvorschläge an.",
+                f"Bitte gib 1 bis {MAX_DATES} "
+                "Terminvorschläge an.\n\n"
+                "Schreibe jeden Vorschlag "
+                "in eine eigene Zeile.",
                 ephemeral=True
             )
             return
@@ -121,6 +134,15 @@ class AOMEventModal(discord.ui.Modal):
         seen_dates = set()
 
         for line in lines:
+
+            if len(line) > MAX_DATE_LENGTH:
+
+                await interaction.response.send_message(
+                    "Ein Terminvorschlag darf maximal "
+                    f"{MAX_DATE_LENGTH} Zeichen enthalten.",
+                    ephemeral=True
+                )
+                return
 
             parsed_date = parse_date(line)
 
@@ -146,7 +168,9 @@ class AOMEventModal(discord.ui.Modal):
             "latitude": None,
             "longitude": None,
             "creator_id": interaction.user.id,
-            "channel_id": interaction.channel_id
+            "channel_id": interaction.channel_id,
+            "attendees": [],
+            "declined": []
         }
 
         required_fields = (
@@ -166,6 +190,25 @@ class AOMEventModal(discord.ui.Modal):
             )
             return
 
+        field_limits = {
+            "name": MAX_EVENT_NAME_LENGTH,
+            "description": MAX_DESCRIPTION_LENGTH,
+            "time": MAX_TIME_LENGTH,
+            "location": MAX_LOCATION_LENGTH
+        }
+
+        if any(
+            len(event_data[key]) > limit
+            for key, limit in field_limits.items()
+        ):
+
+            await interaction.response.send_message(
+                "Mindestens eines deiner Eingabefelder "
+                "überschreitet die erlaubte Zeichenanzahl.",
+                ephemeral=True
+            )
+            return
+
         view = AOMLocationView(
             event_data,
             self.on_complete,
@@ -178,7 +221,10 @@ class AOMEventModal(discord.ui.Modal):
             "Du kannst einen Link von **Google Maps** "
             "oder **Apple Karten** einfügen. "
             "Der Link für den jeweils anderen "
-            "Kartendienst wird automatisch erstellt.",
+            "Kartendienst wird automatisch erstellt."
+            "\n\n"
+            "Alternativ kannst du den Standortlink "
+            "auch nachträglich hinzufügen.",
             view=view,
             ephemeral=True
         )
@@ -214,6 +260,18 @@ class AOMLocationView(discord.ui.View):
 
             await interaction.response.send_message(
                 "Dieses Formular gehört einem anderen Nutzer.",
+                ephemeral=True
+            )
+
+            return False
+
+        if (
+            interaction.channel_id
+            != self.event_data["channel_id"]
+        ):
+
+            await interaction.response.send_message(
+                "Diese Planung gehört zu einem anderen Kanal.",
                 ephemeral=True
             )
 
@@ -315,6 +373,13 @@ class AOMLocationView(discord.ui.View):
 
             self.processing = False
 
+            if (
+                self.is_finished()
+                and not self.completed
+            ):
+
+                await self.remove_prompt()
+
     async def finish(
         self,
         interaction,
@@ -356,6 +421,10 @@ class AOMLocationView(discord.ui.View):
         event_data["created_at"] = (
             datetime.now(timezone.utc).isoformat()
         )
+
+        event_data["attendees"] = []
+
+        event_data["declined"] = []
 
         try:
 
@@ -413,7 +482,8 @@ class AOMLocationModal(discord.ui.Modal):
     def __init__(self, parent_view):
 
         super().__init__(
-            title="Standortlink hinzufügen"
+            title="Standortlink hinzufügen",
+            timeout=600
         )
 
         self.parent_view = parent_view
@@ -425,7 +495,7 @@ class AOMLocationModal(discord.ui.Modal):
             "oder https://maps.apple.com/..."
         ),
         style=discord.TextStyle.paragraph,
-        max_length=2000,
+        max_length=MAX_LOCATION_URL_LENGTH,
         required=True
     )
 
@@ -439,10 +509,22 @@ class AOMLocationModal(discord.ui.Modal):
             or view.is_finished()
             or interaction.user.id
             != view.event_data["creator_id"]
+            or interaction.channel_id
+            != view.event_data["channel_id"]
         ):
 
             await interaction.response.send_message(
                 "Diese Planung ist nicht mehr verfügbar.",
+                ephemeral=True
+            )
+            return
+
+        url = self.location_url.value.strip()
+
+        if not url or len(url) > MAX_LOCATION_URL_LENGTH:
+
+            await interaction.response.send_message(
+                "Bitte gib einen gültigen Standortlink ein.",
                 ephemeral=True
             )
             return
@@ -459,7 +541,7 @@ class AOMLocationModal(discord.ui.Modal):
             try:
 
                 location_data = await convert_location_url(
-                    self.location_url.value.strip()
+                    url
                 )
 
             except LocationError as error:

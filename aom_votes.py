@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 CLEAR_VOTES_VALUE = "__clear_votes__"
 
 
+# ============================================================
+# ABSTIMMUNG AKTUALISIEREN
+# ============================================================
+
 async def update_votes(
     planer,
     interaction,
@@ -68,15 +72,33 @@ async def update_votes(
             for value in (selected_values or [])
         }
 
-        # Die Rücknahmeoption hat Vorrang.
-        # Es werden ausschließlich die Stimmen
-        # des aktuellen Nutzers entfernt.
+        # ====================================================
+        # ABSTIMMUNGSLOGIK
+        # ====================================================
 
-        if CLEAR_VOTES_VALUE in selected:
+        # Stimmen werden grundsätzlich nur hinzugefügt.
+        # Bereits vorhandene Stimmen bleiben erhalten.
+        # Eine leere Auswahl verändert keine Stimmen.
+        # Nur die ausdrückliche Rücknahmeoption entfernt Stimmen.
+
+        clear_votes = CLEAR_VOTES_VALUE in selected
+
+        if clear_votes:
 
             selected.clear()
 
-            toggle_value = None
+        elif toggle_value is not None:
+
+            # Kompatibilität mit bisherigen Abstimmungsfunktionen.
+            # Auch hier werden Stimmen nur hinzugefügt.
+
+            selected.add(str(toggle_value))
+
+        if not selected and not clear_votes:
+
+            return
+
+        changed = False
 
         # ====================================================
         # TERMINABSTIMMUNG
@@ -88,17 +110,7 @@ async def update_votes(
 
             valid_values = set(dates)
 
-            if toggle_value is not None:
-
-                if toggle_value not in valid_values:
-
-                    await interaction.followup.send(
-                        "Dieser Termin existiert nicht mehr.",
-                        ephemeral=True
-                    )
-                    return
-
-            elif not selected.issubset(valid_values):
+            if not selected.issubset(valid_values):
 
                 await interaction.followup.send(
                     "Mindestens ein ausgewählter Termin "
@@ -118,27 +130,33 @@ async def update_votes(
                     date, []
                 )
 
-                if toggle_value is not None:
+                # Ausschließlich eigene Stimmen entfernen,
+                # wenn die Rücknahmeoption ausgewählt wurde.
 
-                    if date != toggle_value:
+                if clear_votes:
 
-                        continue
+                    if user_id in voters:
 
-                    should_vote = user_id not in voters
+                        voters[:] = [
+                            voter
+                            for voter in voters
+                            if voter != user_id
+                        ]
 
-                else:
+                        changed = True
 
-                    should_vote = date in selected
+                    continue
 
-                voters[:] = [
-                    voter
-                    for voter in voters
-                    if voter != user_id
-                ]
+                # Neue Stimmen ergänzen.
+                # Bestehende Stimmen bleiben unverändert.
 
-                if should_vote:
+                if date in selected:
 
-                    voters.append(user_id)
+                    if user_id not in voters:
+
+                        voters.append(user_id)
+
+                        changed = True
 
         # ====================================================
         # WUNSCHABSTIMMUNG
@@ -163,19 +181,7 @@ async def update_votes(
                 for wish in wishes
             }
 
-            if toggle_value is not None:
-
-                toggle_value = str(toggle_value)
-
-                if toggle_value not in valid_values:
-
-                    await interaction.followup.send(
-                        "Dieser Wunsch existiert nicht mehr.",
-                        ephemeral=True
-                    )
-                    return
-
-            elif not selected.issubset(valid_values):
+            if not selected.issubset(valid_values):
 
                 await interaction.followup.send(
                     "Mindestens ein ausgewählter Wunsch "
@@ -195,27 +201,80 @@ async def update_votes(
                     "votes", []
                 )
 
-                if toggle_value is not None:
+                # Ausschließlich eigene Stimmen entfernen,
+                # wenn die Rücknahmeoption ausgewählt wurde.
 
-                    if wish_id != toggle_value:
+                if clear_votes:
 
-                        continue
+                    if user_id in voters:
 
-                    should_vote = user_id not in voters
+                        voters[:] = [
+                            voter
+                            for voter in voters
+                            if voter != user_id
+                        ]
 
-                else:
+                        changed = True
 
-                    should_vote = wish_id in selected
+                    continue
 
-                voters[:] = [
-                    voter
-                    for voter in voters
-                    if voter != user_id
-                ]
+                # Neue Stimmen ergänzen.
+                # Doppelte Stimmen werden verhindert.
 
-                if should_vote:
+                if wish_id in selected:
 
-                    voters.append(user_id)
+                    if user_id not in voters:
+
+                        voters.append(user_id)
+
+                        changed = True
+
+        # ====================================================
+        # UNVERÄNDERTE ABSTIMMUNG
+        # ====================================================
+
+        # Wenn keine Stimme hinzugefügt oder entfernt wurde,
+        # ist keine Speicherung notwendig.
+
+        if not changed:
+
+            event_data.clear()
+
+            event_data.update(
+                previous_data
+            )
+
+            # Dropdown trotzdem zurücksetzen.
+            # Dadurch bleibt die Auswahl nicht sichtbar hängen.
+
+            try:
+
+                layout = create_event_layout(
+                    planer,
+                    event_data,
+                    page=0
+                )
+
+                await interaction.message.edit(
+                    view=layout,
+                    allowed_mentions=(
+                        discord.AllowedMentions.none()
+                    )
+                )
+
+            except (
+                discord.HTTPException,
+                ValueError,
+                TypeError,
+                KeyError
+            ):
+
+                logger.exception(
+                    "Abstimmungsmenü konnte nicht "
+                    "zurückgesetzt werden."
+                )
+
+            return
 
         # ====================================================
         # LAYOUT ERSTELLEN
@@ -311,15 +370,19 @@ async def update_votes(
             "Abstimmung aktualisiert | "
             "Event: %s | "
             "Nutzer: %s | "
-            "Kategorie: %s",
+            "Kategorie: %s | "
+            "Aktion: %s",
             event_id,
             user_id,
-            category or "dates"
+            category or "dates",
+            "Stimmen entfernt"
+            if clear_votes
+            else "Stimmen hinzugefügt"
         )
 
 
 # ============================================================
-# TERMINSTIMMEN SETZEN
+# TERMINSTIMMEN HINZUFÜGEN
 # ============================================================
 
 async def set_date_votes(
@@ -338,7 +401,7 @@ async def set_date_votes(
 
 
 # ============================================================
-# WUNSCHSTIMMEN SETZEN
+# WUNSCHSTIMMEN HINZUFÜGEN
 # ============================================================
 
 async def set_wish_votes(
@@ -372,7 +435,7 @@ async def clear_date_votes(
         planer,
         interaction,
         event_id,
-        selected_values=[]
+        selected_values=[CLEAR_VOTES_VALUE]
     )
 
 
@@ -392,12 +455,13 @@ async def clear_wish_votes(
         interaction,
         event_id,
         category=category,
-        selected_values=[]
+        selected_values=[CLEAR_VOTES_VALUE]
     )
 
 
 # ============================================================
-# EINZELNE TERMINSTIMME UMSCHALTEN
+# EINZELNE TERMINSTIMME HINZUFÜGEN
+# Kompatibilität mit bisherigen Funktionen
 # ============================================================
 
 async def toggle_date_vote(
@@ -411,12 +475,13 @@ async def toggle_date_vote(
         planer,
         interaction,
         event_id,
-        toggle_value=date
+        selected_values=[date]
     )
 
 
 # ============================================================
-# EINZELNE WUNSCHSTIMME UMSCHALTEN
+# EINZELNE WUNSCHSTIMME HINZUFÜGEN
+# Kompatibilität mit bisherigen Funktionen
 # ============================================================
 
 async def toggle_wish_vote(
@@ -432,5 +497,5 @@ async def toggle_wish_vote(
         interaction,
         event_id,
         category=category,
-        toggle_value=wish_id
+        selected_values=[wish_id]
     )

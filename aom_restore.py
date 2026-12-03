@@ -17,23 +17,64 @@ logger = logging.getLogger(__name__)
 
 def register_event_views(planer):
 
+    registered = 0
+
+    failed = 0
+
     for event_id, event_data in planer.events.items():
 
-        layout = create_event_layout(
-            planer,
-            event_data,
-            page=event_data.get("page", 0)
-        )
+        if (
+            event_data["channel_id"]
+            not in planer.channel_ids
+        ):
 
-        planer.bot.add_view(
-            layout,
-            message_id=event_data["message_id"]
-        )
+            logger.warning(
+                "Registrierung verweigert: "
+                "Kanal nicht freigegeben | Event: %s",
+                event_id
+            )
+
+            continue
+
+        try:
+
+            layout = create_event_layout(
+                planer,
+                event_data,
+                page=0
+            )
+
+            planer.bot.add_view(
+                layout,
+                message_id=event_data["message_id"]
+            )
+
+        except (ValueError, TypeError, KeyError):
+
+            failed += 1
+
+            logger.exception(
+                "Veranstaltungsbuttons konnten nicht "
+                "registriert werden | Event: %s",
+                event_id
+            )
+
+            continue
+
+        registered += 1
 
         logger.info(
             "Veranstaltungsbuttons registriert: %s",
             event_id
         )
+
+    logger.info(
+        "Registrierung abgeschlossen | "
+        "Erfolgreich: %s | "
+        "Fehlgeschlagen: %s",
+        registered,
+        failed
+    )
 
 
 async def restore_events(planer):
@@ -41,6 +82,10 @@ async def restore_events(planer):
     async with planer.event_lock:
 
         removed_events = []
+
+        restored_events = 0
+
+        failed_events = 0
 
         for event_id, event_data in list(
             planer.events.items()
@@ -59,6 +104,16 @@ async def restore_events(planer):
 
                 continue
 
+            event_data.setdefault(
+                "attendees", []
+            )
+
+            event_data.setdefault(
+                "declined", []
+            )
+
+            event_data["page"] = 0
+
             try:
 
                 channel = planer.bot.get_channel(
@@ -72,8 +127,11 @@ async def restore_events(planer):
                     )
 
                 if not isinstance(
-                    channel, discord.TextChannel
+                    channel,
+                    discord.TextChannel
                 ):
+
+                    failed_events += 1
 
                     logger.warning(
                         "Ungültiger Veranstaltungskanal: %s",
@@ -91,30 +149,14 @@ async def restore_events(planer):
                     or planer.is_start_message(message)
                 ):
 
+                    failed_events += 1
+
                     logger.warning(
                         "Ungültige Veranstaltungsnachricht: %s",
                         event_id
                     )
 
                     continue
-
-                layout = create_event_layout(
-                    planer,
-                    event_data,
-                    page=event_data.get("page", 0)
-                )
-
-                await message.edit(
-                    view=layout,
-                    allowed_mentions=discord.AllowedMentions.none()
-                )
-
-                event_data["page"] = layout.page
-
-                logger.info(
-                    "Veranstaltung wiederhergestellt: %s",
-                    event_data["name"]
-                )
 
             except discord.NotFound:
 
@@ -142,6 +184,8 @@ async def restore_events(planer):
                     ValueError
                 ):
 
+                    failed_events += 1
+
                     logger.exception(
                         "Verbliebene Standortnachricht "
                         "konnte nicht entfernt werden: %s",
@@ -156,16 +200,60 @@ async def restore_events(planer):
 
             except (
                 discord.HTTPException,
-                ValueError
+                ValueError,
+                TypeError,
+                KeyError
             ):
 
+                failed_events += 1
+
                 logger.exception(
-                    "Veranstaltung konnte nicht "
-                    "wiederhergestellt werden: %s",
+                    "Veranstaltungsnachricht konnte "
+                    "nicht geladen werden: %s",
                     event_id
                 )
 
                 continue
+
+            try:
+
+                layout = create_event_layout(
+                    planer,
+                    event_data,
+                    page=0
+                )
+
+                await message.edit(
+                    view=layout,
+                    allowed_mentions=(
+                        discord.AllowedMentions.none()
+                    )
+                )
+
+                restored_events += 1
+
+                logger.info(
+                    "Veranstaltung wiederhergestellt: %s",
+                    event_data["name"]
+                )
+
+            except (
+                discord.HTTPException,
+                ValueError,
+                TypeError,
+                KeyError
+            ):
+
+                failed_events += 1
+
+                logger.exception(
+                    "Veranstaltung konnte nicht auf "
+                    "das neue Layout aktualisiert werden: %s",
+                    event_id
+                )
+
+                # Veranstaltung und gespeicherte Stimmen
+                # bleiben bei einem Layoutfehler erhalten.
 
             try:
 
@@ -213,8 +301,12 @@ async def restore_events(planer):
 
         logger.info(
             "Wiederherstellung abgeschlossen | "
-            "Aktive Veranstaltungen: %s | "
-            "Entfernte Veranstaltungen: %s",
+            "Gespeicherte Veranstaltungen: %s | "
+            "Wiederhergestellt: %s | "
+            "Fehlgeschlagen: %s | "
+            "Entfernt: %s",
             len(planer.events),
+            restored_events,
+            failed_events,
             len(removed_events)
         )

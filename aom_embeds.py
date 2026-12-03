@@ -1,7 +1,9 @@
 
+
 from datetime import datetime
 from hashlib import sha256
 from zoneinfo import ZoneInfo
+from copy import deepcopy
 
 import discord
 
@@ -78,6 +80,7 @@ def date_button_key(value):
         )
 
         if len(value) <= 10:
+
             return value
 
     except ValueError:
@@ -100,9 +103,7 @@ def get_deletion_date(event_data):
 
 def validate_layout_limits(layout):
 
-    component_count = sum(
-        1 for _ in layout.walk_children()
-    )
+    component_count = layout.total_children_count
 
     if component_count > MAX_MESSAGE_COMPONENTS:
 
@@ -126,6 +127,194 @@ def validate_layout_limits(layout):
             "Bitte kürze oder entferne bestehende Inhalte."
         )
 
+
+# ============================================================
+# PRIVATE STIMMENRÜCKNAHME
+# ============================================================
+
+class AOMClearVotesView(discord.ui.View):
+
+    def __init__(
+        self,
+        planer,
+        event_id,
+        user_id,
+        categories
+    ):
+
+        super().__init__(timeout=300)
+
+        self.planer = planer
+        self.event_id = event_id
+        self.user_id = user_id
+
+        options = [
+            discord.SelectOption(
+                label=WISH_CATEGORIES[category],
+                value=category
+            )
+            for category in categories
+        ]
+
+        self.select = discord.ui.Select(
+            placeholder="Stimmen zurücknehmen",
+            min_values=1,
+            max_values=len(options),
+            options=options
+        )
+
+        self.select.callback = self.clear_votes
+
+        self.add_item(self.select)
+
+    async def interaction_check(self, interaction):
+
+        if interaction.user.id != self.user_id:
+
+            await interaction.response.send_message(
+                "Dieses Menü gehört einem anderen Nutzer.",
+                ephemeral=True
+            )
+            return False
+
+        return True
+
+    async def clear_votes(self, interaction):
+
+        from aom_storage import AOMStorageError
+        from aom_location_edit import get_event_channel
+
+        categories = list(self.select.values)
+
+        await interaction.response.defer(
+            thinking=False
+        )
+
+        async with self.planer.event_lock:
+
+            event = self.planer.events.get(
+                self.event_id
+            )
+
+            if (
+                event is None
+                or interaction.user.id != self.user_id
+                or interaction.channel_id
+                not in self.planer.channel_ids
+                or interaction.channel_id
+                != event["channel_id"]
+                or not categories
+                or any(
+                    category not in WISH_CATEGORIES
+                    for category in categories
+                )
+            ):
+
+                await interaction.followup.send(
+                    "Diese Abstimmung ist nicht mehr verfügbar.",
+                    ephemeral=True
+                )
+                return
+
+            previous_data = deepcopy(event)
+
+            for category in categories:
+
+                wishes = event.get(
+                    "wishes", {}
+                ).get(category, [])
+
+                for wish in wishes:
+
+                    wish["votes"] = [
+                        voter
+                        for voter in wish.get("votes", [])
+                        if voter != self.user_id
+                    ]
+
+            try:
+
+                layout = create_event_layout(
+                    self.planer,
+                    event
+                )
+
+                channel = await get_event_channel(
+                    self.planer,
+                    event
+                )
+
+                message = await channel.fetch_message(
+                    event["message_id"]
+                )
+
+                if (
+                    self.planer.bot.user is None
+                    or message.author.id
+                    != self.planer.bot.user.id
+                    or self.planer.is_start_message(message)
+                ):
+
+                    raise ValueError(
+                        "Ungültige Veranstaltungsnachricht."
+                    )
+
+                self.planer.save_events()
+
+            except (
+                discord.HTTPException,
+                AOMStorageError,
+                ValueError,
+                TypeError,
+                KeyError
+            ):
+
+                event.clear()
+                event.update(previous_data)
+
+                await interaction.followup.send(
+                    "Deine Stimmen konnten nicht "
+                    "zurückgenommen werden.",
+                    ephemeral=True
+                )
+                return
+
+            try:
+
+                await message.edit(
+                    view=layout,
+                    allowed_mentions=(
+                        discord.AllowedMentions.none()
+                    )
+                )
+
+            except (
+                discord.HTTPException,
+                ValueError
+            ):
+
+                await interaction.followup.send(
+                    "Deine Stimmen wurden zurückgenommen, "
+                    "aber die öffentliche Übersicht konnte "
+                    "nicht aktualisiert werden.",
+                    ephemeral=True
+                )
+                return
+
+        self.stop()
+
+        try:
+
+            await interaction.delete_original_response()
+
+        except discord.HTTPException:
+
+            pass
+
+
+# ============================================================
+# ÖFFENTLICHE VERANSTALTUNGSANSICHT
+# ============================================================
 
 class AOMEventLayout(discord.ui.LayoutView):
 
@@ -158,28 +347,58 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.build_management()
         self.build_footer()
 
+        self.add_optional_separators()
+
     def add_text(self, content):
 
         self.container.add_item(
             discord.ui.TextDisplay(content)
         )
 
-    def add_separator(
-        self,
-        large=False,
-        visible=True
-    ):
+    def add_optional_separators(self):
 
-        self.container.add_item(
-            discord.ui.Separator(
-                visible=visible,
-                spacing=(
-                    discord.SeparatorSpacing.large
-                    if large
-                    else discord.SeparatorSpacing.small
-                )
-            )
+        # Trennlinien werden nur hinzugefügt,
+        # wenn noch Komponentenplätze verfügbar sind.
+
+        children = list(self.container.children)
+
+        prefixes = (
+            "## 📅 Terminabstimmung",
+            "## 👥 Teilnahme",
+            "## 🛒 Was wird benötigt?"
         )
+
+        for child in children:
+
+            if (
+                self.total_children_count
+                >= MAX_MESSAGE_COMPONENTS
+            ):
+
+                break
+
+            if (
+                isinstance(child, discord.ui.TextDisplay)
+                and child.content.startswith(prefixes)
+            ):
+
+                index = self.container.children.index(
+                    child
+                )
+
+                self.container.insert_item(
+                    index,
+                    discord.ui.Separator(
+                        visible=True,
+                        spacing=(
+                            discord.SeparatorSpacing.small
+                        )
+                    )
+                )
+
+    # ========================================================
+    # VERANSTALTUNGSKOPF
+    # ========================================================
 
     def build_header(self):
 
@@ -304,9 +523,11 @@ class AOMEventLayout(discord.ui.LayoutView):
                 f"{location_content}"
             )
 
-    def build_dates(self):
+    # ========================================================
+    # TERMINABSTIMMUNG
+    # ========================================================
 
-        self.add_separator()
+    def build_dates(self):
 
         dates = sorted(
             self.event_data["dates"],
@@ -406,12 +627,23 @@ class AOMEventLayout(discord.ui.LayoutView):
 
                 selected_dates = []
 
+            elif any(
+                value not in date_mapping
+                for value in values
+            ):
+
+                await interaction.response.send_message(
+                    "Die Terminauswahl ist nicht mehr aktuell. "
+                    "Bitte stimme erneut ab.",
+                    ephemeral=True
+                )
+                return
+
             else:
 
                 selected_dates = [
                     date_mapping[value]
                     for value in values
-                    if value in date_mapping
                 ]
 
             await set_date_votes(
@@ -427,9 +659,11 @@ class AOMEventLayout(discord.ui.LayoutView):
             discord.ui.ActionRow(select)
         )
 
-    def build_attendance(self):
+    # ========================================================
+    # TEILNAHME
+    # ========================================================
 
-        self.add_separator()
+    def build_attendance(self):
 
         self.add_text(
             "## 👥 Teilnahme"
@@ -511,21 +745,17 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
         )
 
-    def build_wishes(self):
+    # ========================================================
+    # WÜNSCHE
+    # ========================================================
 
-        self.add_separator()
+    def build_wishes(self):
 
         self.add_text(
             "## 🛒 Was wird benötigt?"
         )
 
-        for index, category in enumerate(
-            WISH_CATEGORIES
-        ):
-
-            if index != 0:
-
-                self.add_separator()
+        for category in WISH_CATEGORIES:
 
             self.build_category(category)
 
@@ -544,6 +774,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         add_button = discord.ui.Button(
             label="Wunsch hinzufügen",
+            emoji="➕",
             style=discord.ButtonStyle.success,
             custom_id=(
                 f"aom:add:{self.event_id}:{category}"
@@ -574,7 +805,7 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
 
             lines.append(
-                f"**{name}**  👍 {votes}"
+                f"**{name}** · 👍 {votes}"
             )
 
             if len(options) < MAX_SELECT_OPTIONS:
@@ -631,7 +862,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         select = discord.ui.Select(
             placeholder="Wünsche auswählen",
-            min_values=0,
+            min_values=1,
             max_values=len(options),
             options=options,
             custom_id=(
@@ -663,6 +894,10 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.container.add_item(
             discord.ui.ActionRow(select)
         )
+
+    # ========================================================
+    # VERWALTUNG
+    # ========================================================
 
     def build_management(self):
 
@@ -712,6 +947,48 @@ class AOMEventLayout(discord.ui.LayoutView):
                 self.event_id
             )
 
+            event = self.planer.events.get(
+                self.event_id
+            )
+
+            if (
+                event is None
+                or interaction.channel_id
+                not in self.planer.channel_ids
+                or interaction.channel_id
+                != event["channel_id"]
+                or interaction.message is None
+                or interaction.message.id
+                != event["message_id"]
+            ):
+
+                return
+
+            categories = [
+                category
+                for category in WISH_CATEGORIES
+                if len(
+                    event.get("wishes", {}).get(
+                        category, []
+                    )
+                ) >= MAX_SELECT_OPTIONS
+            ]
+
+            if categories:
+
+                await interaction.followup.send(
+                    "In diesen vollständig belegten "
+                    "Kategorien kannst du hier deine "
+                    "eigenen Stimmen zurücknehmen.",
+                    view=AOMClearVotesView(
+                        self.planer,
+                        self.event_id,
+                        interaction.user.id,
+                        categories
+                    ),
+                    ephemeral=True
+                )
+
         async def wishes_callback(interaction):
 
             from aom_management import open_wish_management
@@ -756,6 +1033,10 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
         )
 
+    # ========================================================
+    # FUSSZEILE
+    # ========================================================
+
     def build_footer(self):
 
         deletion_date = get_deletion_date(
@@ -770,6 +1051,10 @@ class AOMEventLayout(discord.ui.LayoutView):
             f"{deletion_date.strftime('%d.%m.%Y, %H:%M Uhr')}"
         )
 
+
+# ============================================================
+# LAYOUT ERSTELLEN
+# ============================================================
 
 def create_event_layout(
     planer,

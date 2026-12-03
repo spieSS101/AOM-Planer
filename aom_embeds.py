@@ -467,7 +467,11 @@ class AOMEventLayout(discord.ui.LayoutView):
                 if event.get("location_url")
                 else "Standortlink hinzufügen"
             ),
-            style=discord.ButtonStyle.secondary,
+            style=(
+                discord.ButtonStyle.secondary
+                if event.get("location_url")
+                else discord.ButtonStyle.danger
+            ),
             custom_id=(
                 f"aom:location:edit:{self.event_id}"
             )

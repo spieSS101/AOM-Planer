@@ -15,9 +15,18 @@ MAX_MESSAGE_TEXT = 4000
 
 CLEAR_VOTES_VALUE = "__clear_votes__"
 
-SMALL_SPACE = "\n"
+
+# ============================================================
+# FESTE DESIGNABSTÄNDE
+# ============================================================
+
+SMALL_SPACE = "\n\n"
+
 MEDIUM_SPACE = "\n\u200b\n"
+
 LARGE_SPACE = "\n\u200b\n\u200b\n"
+
+CATEGORY_SPACE = "\u200b\n\u200b\n"
 
 
 WEEKDAYS = (
@@ -41,12 +50,14 @@ WISH_CATEGORIES = {
 def format_date(date_string):
 
     try:
+
         parsed = datetime.strptime(
             date_string,
             "%d.%m.%Y"
         )
 
     except ValueError:
+
         return discord.utils.escape_markdown(
             date_string
         )
@@ -60,27 +71,32 @@ def format_date(date_string):
 def date_sort_key(value):
 
     try:
+
         return (
             0,
             datetime.strptime(value, "%d.%m.%Y")
         )
 
     except ValueError:
+
         return (1, datetime.max)
 
 
 def date_button_key(value):
 
     try:
+
         datetime.strptime(
             value,
             "%d.%m.%Y"
         )
 
         if len(value) <= 10:
+
             return value
 
     except ValueError:
+
         pass
 
     return sha256(
@@ -171,6 +187,7 @@ class AOMClearVotesView(discord.ui.View):
                 "Dieses Menü gehört einem anderen Nutzer.",
                 ephemeral=True
             )
+
             return False
 
         return True
@@ -210,6 +227,7 @@ class AOMClearVotesView(discord.ui.View):
                     "Diese Abstimmung ist nicht mehr verfügbar.",
                     ephemeral=True
                 )
+
                 return
 
             previous_data = deepcopy(event)
@@ -273,6 +291,7 @@ class AOMClearVotesView(discord.ui.View):
                     "zurückgenommen werden.",
                     ephemeral=True
                 )
+
                 return
 
             try:
@@ -295,14 +314,17 @@ class AOMClearVotesView(discord.ui.View):
                     "nicht aktualisiert werden.",
                     ephemeral=True
                 )
+
                 return
 
         self.stop()
 
         try:
+
             await interaction.delete_original_response()
 
         except discord.HTTPException:
+
             pass
 
 
@@ -334,58 +356,16 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         self.add_item(self.container)
 
-        wishes = event_data.get("wishes", {})
-
-        active_categories = sum(
-            bool(wishes.get(category))
-            for category in WISH_CATEGORIES
-        )
-
-        map_count = sum(
-            bool(event_data.get(key))
-            for key in ("google_maps", "apple_maps")
-        )
-
-        date_components = (
-            3 if event_data.get("dates") else 1
-        )
-
-        base_components = (
-            1
-            + 1
-            + 2
-            + map_count * 3
-            + date_components
-            + 5
-            + 1
-            + 9
-            + active_categories * 2
-            + 5
-            + 1
-        )
-
-        self.spacing_budget = max(
-            0,
-            MAX_MESSAGE_COMPONENTS - base_components
-        )
-
-        # Gewünschte Reihenfolge
+        # Feste Reihenfolge.
+        # Keine dynamische Abstandsberechnung mehr.
 
         self.build_header()
 
-        self.add_spacing(large=True)
-
         self.build_location()
-
-        self.add_spacing(large=True)
 
         self.build_dates()
 
-        self.add_spacing(large=True)
-
         self.build_attendance()
-
-        self.add_spacing(large=True)
 
         self.build_wishes()
 
@@ -398,27 +378,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.container.add_item(
             discord.ui.TextDisplay(content)
         )
-
-    def add_spacing(self, large=False):
-
-        # Unsichtbare Separatoren werden nur verwendet,
-        # wenn ausreichend Komponentenplätze vorhanden sind.
-
-        if self.spacing_budget <= 0:
-            return
-
-        self.container.add_item(
-            discord.ui.Separator(
-                visible=False,
-                spacing=(
-                    discord.SeparatorSpacing.large
-                    if large
-                    else discord.SeparatorSpacing.small
-                )
-            )
-        )
-
-        self.spacing_budget -= 1
 
     # ========================================================
     # NAME UND BESCHREIBUNG
@@ -437,9 +396,10 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         self.add_text(
-            f"# {name}\n\n"
-            f"{description}"
-            f"{MEDIUM_SPACE}"
+            f"# {name}"
+            + SMALL_SPACE
+            + description
+            + "\n\u200b"
         )
 
     # ========================================================
@@ -530,9 +490,10 @@ class AOMEventLayout(discord.ui.LayoutView):
         if not dates:
 
             self.add_text(
-                MEDIUM_SPACE
-                + "## 📅 Terminabstimmung\n"
-                "*Keine Terminvorschläge vorhanden.*"
+                "\u200b\n"
+                "## 📅 Terminabstimmung"
+                + SMALL_SPACE
+                + "*Keine Terminvorschläge vorhanden.*"
             )
 
             return
@@ -596,10 +557,15 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
         )
 
+        # Mehr Abstand zwischen Überschrift,
+        # Terminvorschlägen und Dropdown.
+
         self.add_text(
-            MEDIUM_SPACE
-            + "## 📅 Terminabstimmung\n"
-            + "\n".join(lines)
+            "\u200b\n"
+            "## 📅 Terminabstimmung"
+            + SMALL_SPACE
+            + SMALL_SPACE.join(lines)
+            + "\n\u200b"
         )
 
         select = discord.ui.Select(
@@ -632,6 +598,7 @@ class AOMEventLayout(discord.ui.LayoutView):
                     "Bitte stimme erneut ab.",
                     ephemeral=True
                 )
+
                 return
 
             else:
@@ -669,15 +636,18 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.event_data["location"]
         )
 
-        # Gemeinsamer Textbereich spart Komponenten,
-        # ohne die sichtbaren Bereiche zusammenzuziehen.
+        # Uhrzeit und Ort erhalten mehr Abstand
+        # zueinander, während die übrigen Abstände
+        # im oberen Bereich reduziert werden.
 
         self.add_text(
-            MEDIUM_SPACE
-            + f"**🕒 Uhrzeit:** {event_time}\n"
+            "\u200b\n"
+            + f"**🕒 Uhrzeit:** {event_time}"
+            + SMALL_SPACE
             + f"**📍 Ort:** {location}"
-            + LARGE_SPACE
+            + MEDIUM_SPACE
             + "## 👥 Teilnahme"
+            + "\n\u200b"
         )
 
         attendees = self.event_data.get(
@@ -763,14 +733,11 @@ class AOMEventLayout(discord.ui.LayoutView):
     def build_wishes(self):
 
         self.add_text(
-            LARGE_SPACE
+            CATEGORY_SPACE
             + "## 🛒 Was wird benötigt?"
-            + MEDIUM_SPACE
         )
 
-        for index, category in enumerate(
-            WISH_CATEGORIES
-        ):
+        for category in WISH_CATEGORIES:
 
             self.build_category(category)
 
@@ -837,18 +804,40 @@ class AOMEventLayout(discord.ui.LayoutView):
             f"### {WISH_CATEGORIES[category]}"
         )
 
+        # Der Abstand ist fester Bestandteil
+        # jeder Kategorie.
+        #
+        # Er bleibt auch dann erhalten, wenn
+        # ein Dropdown hinzugefügt wird.
+
         if lines:
 
             content = (
-                heading + "\n" + "\n".join(lines)
+                CATEGORY_SPACE
+                + heading
+                + SMALL_SPACE
+                + "\n".join(lines)
+                + "\n\u200b"
             )
 
         else:
 
             content = (
-                heading
-                + "\n*Noch keine Wünsche vorhanden.*"
+                CATEGORY_SPACE
+                + heading
+                + SMALL_SPACE
+                + "*Noch keine Wünsche vorhanden.*"
             )
+
+        # Fester Abschlussabstand nach der letzten
+        # Kategorie, vor den Verwaltungsbuttons.
+        #
+        # Bei einer belegten Kategorie liegt
+        # dieser Abstand vor dem Dropdown.
+
+        if category == "other":
+
+            content += MEDIUM_SPACE
 
         self.container.add_item(
             discord.ui.Section(
@@ -907,11 +896,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.container.add_item(
                 discord.ui.ActionRow(select)
             )
-
-        # Deutlicher Abstand nach jeder Wunschkategorie,
-        # sofern noch ein Komponentenplatz verfügbar ist.
-
-        self.add_spacing(large=True)
 
     # ========================================================
     # VERWALTUNG
@@ -1064,9 +1048,13 @@ class AOMEventLayout(discord.ui.LayoutView):
         creator_id = self.event_data["creator_id"]
 
         self.add_text(
-            f"-# Erstellt von <@{creator_id}>\n"
-            f"-# Automatische Löschung: "
-            f"{deletion_date.strftime('%d.%m.%Y, %H:%M Uhr')}"
+            CATEGORY_SPACE
+            + f"-# Erstellt von <@{creator_id}>\n"
+            + f"-# Automatische Löschung: "
+            + deletion_date.strftime(
+                "%d.%m.%Y, %H:%M Uhr"
+            )
+            + "\n\u200b"
         )
 
 

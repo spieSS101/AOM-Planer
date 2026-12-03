@@ -12,7 +12,8 @@ from aom_location import (
 from aom_forms import (
     MAX_LOCATION_URL_LENGTH,
     MAX_LOCATION_LENGTH,
-    MAX_TIME_LENGTH
+    MAX_TIME_LENGTH,
+    close_location_prompt
 )
 
 from aom_embeds import create_event_layout
@@ -184,7 +185,10 @@ async def open_location_prompt_modal(
 
         await interaction.response.defer()
 
-        await parent_view.finish()
+        await close_location_prompt(
+            planer,
+            event_id
+        )
 
         return
 
@@ -263,17 +267,13 @@ class AOMLocationEditModal(discord.ui.Modal):
             self.add_item(self.event_time)
 
         self.location_url = discord.ui.TextInput(
-            label=(
-                "Google Maps oder Apple Karten"
-                if link_only
-                else "Kartenlink (optional)"
-            ),
+            label="Kartenlink",
             placeholder=(
                 "Google Maps oder Apple Karten"
                 if link_only
                 else (
-                    "Kartenlink einfügen – "
-                    "leer lassen zum Entfernen"
+                    "Google Maps oder Apple Karten – "
+                    "leer lassen, um die Links zu entfernen."
                 )
             ),
             style=discord.TextStyle.paragraph,
@@ -524,6 +524,13 @@ class AOMLocationEditModal(discord.ui.Modal):
                 or url_changed
             ):
 
+                if event_data.get("location_url"):
+
+                    await close_location_prompt(
+                        self.planer,
+                        self.event_id
+                    )
+
                 try:
 
                     await interaction.delete_original_response()
@@ -692,6 +699,17 @@ class AOMLocationEditModal(discord.ui.Modal):
                 )
                 return
 
+            # Private Standortabfrage automatisch schließen,
+            # sobald ein Kartenlink erfolgreich gespeichert
+            # und die öffentliche Nachricht aktualisiert wurde.
+
+            if event_data.get("location_url"):
+
+                await close_location_prompt(
+                    self.planer,
+                    self.event_id
+                )
+
             if event_data.get("location_message_id"):
 
                 try:
@@ -714,10 +732,6 @@ class AOMLocationEditModal(discord.ui.Modal):
                         "nicht vollständig entfernt werden."
                     )
 
-                    if self.parent_view is not None:
-
-                        await self.parent_view.finish()
-
                     await interaction.edit_original_response(
                         content=(
                             "Die Standortänderung wurde gespeichert, "
@@ -737,10 +751,6 @@ class AOMLocationEditModal(discord.ui.Modal):
             time_changed,
             url_changed
         )
-
-        if self.parent_view is not None:
-
-            await self.parent_view.finish()
 
         try:
 
@@ -859,3 +869,4 @@ async def restore_location_message(
             "Alte Standortverwaltung entfernt | Event: %s",
             event_data["event_id"]
         )
+

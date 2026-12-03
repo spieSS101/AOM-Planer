@@ -1,22 +1,68 @@
 import logging
 import uuid
+from copy import deepcopy
 from datetime import datetime, timezone
 
 import discord
 
-from aom_embeds import WISH_CATEGORIES, create_event_layout
+from aom_embeds import (
+    WISH_CATEGORIES,
+    MAX_SELECT_OPTIONS,
+    create_event_layout
+)
+
 from aom_storage import AOMStorageError
 
 
 logger = logging.getLogger(__name__)
 
 
+MAX_WISH_LENGTH = 80
+
+MAX_MESSAGE_TEXT = 4000
+
+MAX_MESSAGE_COMPONENTS = 40
+
+
+def validate_layout_limits(layout):
+
+    if layout.total_children_count > MAX_MESSAGE_COMPONENTS:
+
+        raise ValueError(
+            "Das Komponentenlimit dieser Veranstaltung "
+            "wurde erreicht."
+        )
+
+    total_text_length = sum(
+        len(item.content)
+        for item in layout.walk_children()
+        if isinstance(item, discord.ui.TextDisplay)
+    )
+
+    if total_text_length > MAX_MESSAGE_TEXT:
+
+        raise ValueError(
+            "Das Textlimit dieser Veranstaltung "
+            "wurde erreicht. Bitte entferne zuerst "
+            "einen bestehenden Wunsch."
+        )
+
+
 class AOMWishModal(discord.ui.Modal):
 
-    def __init__(self, planer, event_id, category, user_id):
+    def __init__(
+        self,
+        planer,
+        event_id,
+        category,
+        user_id
+    ):
 
         super().__init__(
-            title=f"Wunsch hinzufügen – {WISH_CATEGORIES[category]}"[:45],
+            title=(
+                f"Wunsch hinzufügen – "
+                f"{WISH_CATEGORIES[category]}"
+            )[:45],
             timeout=600
         )
 
@@ -29,7 +75,7 @@ class AOMWishModal(discord.ui.Modal):
         label="Was wünschst du dir?",
         placeholder="Gib deinen Wunsch ein",
         min_length=1,
-        max_length=80,
+        max_length=MAX_WISH_LENGTH,
         required=True
     )
 
@@ -101,6 +147,22 @@ async def open_wish_modal(
         )
         return
 
+    wishes = event_data.get(
+        "wishes", {}
+    ).get(category, [])
+
+    if len(wishes) >= MAX_SELECT_OPTIONS:
+
+        await interaction.response.send_message(
+            f"Diese Kategorie enthält bereits "
+            f"{MAX_SELECT_OPTIONS} Wünsche.\n\n"
+            "Es können keine weiteren Wünsche "
+            "hinzugefügt werden, bis ein bestehender "
+            "Wunsch entfernt wurde.",
+            ephemeral=True
+        )
+        return
+
     await interaction.response.send_modal(
         AOMWishModal(
             planer,
@@ -131,29 +193,69 @@ async def add_wish(
         if event_data is None:
 
             await interaction.edit_original_response(
-                content="Diese Veranstaltung existiert nicht mehr."
+                content=(
+                    "Diese Veranstaltung existiert nicht mehr."
+                )
             )
             return
 
-        if interaction.channel_id != event_data["channel_id"]:
+        if (
+            interaction.channel_id
+            != event_data["channel_id"]
+        ):
 
             await interaction.edit_original_response(
-                content="Diese Veranstaltung gehört zu einem anderen Kanal."
+                content=(
+                    "Diese Veranstaltung gehört "
+                    "zu einem anderen Kanal."
+                )
             )
             return
 
         if category not in WISH_CATEGORIES:
 
             await interaction.edit_original_response(
-                content="Diese Wunschkategorie ist ungültig."
+                content=(
+                    "Diese Wunschkategorie ist ungültig."
+                )
             )
             return
+
+        name = " ".join(
+            name.strip().split()
+        )
+
+        if not name or len(name) > MAX_WISH_LENGTH:
+
+            await interaction.edit_original_response(
+                content=(
+                    f"Ein Wunsch muss zwischen 1 und "
+                    f"{MAX_WISH_LENGTH} Zeichen enthalten."
+                )
+            )
+            return
+
+        existing_wishes = event_data.get(
+            "wishes", {}
+        ).get(category, [])
+
+        if len(existing_wishes) >= MAX_SELECT_OPTIONS:
+
+            await interaction.edit_original_response(
+                content=(
+                    f"Diese Kategorie enthält bereits "
+                    f"{MAX_SELECT_OPTIONS} Wünsche.\n\n"
+                    "Bitte entferne zuerst einen "
+                    "bestehenden Wunsch."
+                )
+            )
+            return
+
+        previous_data = deepcopy(event_data)
 
         wishes = event_data.setdefault(
             "wishes", {}
         ).setdefault(category, [])
-
-        previous_page = event_data.get("page", 0)
 
         # KI-Duplikaterkennung wird später
         # an dieser Stelle integriert.
@@ -175,18 +277,48 @@ async def add_wish(
             layout = create_event_layout(
                 planer,
                 event_data,
-                page=previous_page
+                page=0
             )
 
-            event_data["page"] = layout.page
+            validate_layout_limits(layout)
+
+        except ValueError as error:
+
+            event_data.clear()
+
+            event_data.update(
+                previous_data
+            )
+
+            logger.warning(
+                "Wunsch wegen Layoutlimit abgelehnt | "
+                "Event: %s | Grund: %s",
+                event_id,
+                error
+            )
+
+            await interaction.edit_original_response(
+                content=(
+                    "Der Wunsch konnte nicht "
+                    "hinzugefügt werden.\n\n"
+                    f"{error}"
+                )
+            )
+            return
+
+        try:
+
+            event_data["page"] = 0
 
             planer.save_events()
 
         except (AOMStorageError, ValueError):
 
-            wishes.remove(wish)
+            event_data.clear()
 
-            event_data["page"] = previous_page
+            event_data.update(
+                previous_data
+            )
 
             logger.exception(
                 "Wunsch konnte nicht gespeichert werden."
@@ -218,7 +350,9 @@ async def add_wish(
 
             await message.edit(
                 view=layout,
-                allowed_mentions=discord.AllowedMentions.none()
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
             )
 
         except (discord.HTTPException, ValueError):
@@ -238,8 +372,10 @@ async def add_wish(
             return
 
         logger.info(
-            "Wunsch hinzugefügt und gespeichert: "
-            "%s | Kategorie: %s | Event: %s",
+            "Wunsch hinzugefügt und gespeichert | "
+            "Wunsch: %s | "
+            "Kategorie: %s | "
+            "Event: %s",
             name,
             category,
             event_id

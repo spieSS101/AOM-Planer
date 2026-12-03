@@ -1,6 +1,8 @@
 
 import logging
 
+from datetime import datetime, timezone
+
 import discord
 
 from aom_embeds import create_event_layout
@@ -9,6 +11,13 @@ from aom_location_edit import (
     restore_location_message,
     delete_location_message
 )
+
+from aom_threads import (
+    restore_event_thread,
+    delete_event_thread
+)
+
+from aom_forms import close_location_prompt
 
 from aom_storage import AOMStorageError
 
@@ -83,10 +92,107 @@ def register_event_views(planer):
 
 
 # ============================================================
+# VERWAISTE VERANSTALTUNGEN BEREINIGEN
+# ============================================================
+
+async def cleanup_missing_event(
+    planer,
+    event_id,
+    event_data
+):
+
+    # Die öffentliche Veranstaltungsnachricht
+    # existiert nicht mehr.
+    #
+    # Der zugehörige Thread und alte
+    # Standortnachrichten müssen ebenfalls
+    # vollständig entfernt werden.
+
+    try:
+
+        await delete_event_thread(
+            planer,
+            event_data
+        )
+
+    except (
+        discord.HTTPException,
+        ValueError,
+        TypeError,
+        KeyError
+    ):
+
+        logger.exception(
+            "Verbliebener Veranstaltungsthread "
+            "konnte nicht entfernt werden | Event: %s",
+            event_id
+        )
+
+        return False
+
+    try:
+
+        await delete_location_message(
+            planer,
+            event_data
+        )
+
+    except discord.NotFound:
+
+        event_data.pop(
+            "location_message_id",
+            None
+        )
+
+    except (
+        discord.HTTPException,
+        ValueError,
+        TypeError,
+        KeyError
+    ):
+
+        logger.exception(
+            "Verbliebene Standortnachricht "
+            "konnte nicht entfernt werden | Event: %s",
+            event_id
+        )
+
+        return False
+
+    try:
+
+        await close_location_prompt(
+            planer,
+            event_id
+        )
+
+    except discord.HTTPException:
+
+        logger.warning(
+            "Private Standortabfrage konnte "
+            "nicht geschlossen werden | Event: %s",
+            event_id
+        )
+
+    logger.info(
+        "Verwaiste Veranstaltung inklusive "
+        "zugehörigem Thread bereinigt | Event: %s",
+        event_id
+    )
+
+    return True
+
+
+# ============================================================
 # BESTEHENDE VERANSTALTUNGEN WIEDERHERSTELLEN
 # ============================================================
 
 async def restore_events(planer):
+
+    # Lokaler Import verhindert zirkuläre Importe
+    # zwischen den Verwaltungsmodulen.
+
+    from aom_cleanup import get_expiration_date
 
     async with planer.event_lock:
 
@@ -97,6 +203,14 @@ async def restore_events(planer):
         failed_events = 0
 
         failed_locations = 0
+
+        restored_threads = 0
+
+        failed_threads = 0
+
+        expired_events = 0
+
+        now = datetime.now(timezone.utc)
 
         for event_id, event_data in list(
             planer.events.items()
@@ -125,6 +239,16 @@ async def restore_events(planer):
                     "declined", []
                 )
 
+                event_data.setdefault(
+                    "thread_id",
+                    None
+                )
+
+                event_data.setdefault(
+                    "thread_reference_message_id",
+                    None
+                )
+
                 event_data["page"] = 0
 
                 channel = planer.bot.get_channel(
@@ -145,6 +269,10 @@ async def restore_events(planer):
                     raise ValueError(
                         "Ungültiger Veranstaltungskanal."
                     )
+
+                event_data["guild_id"] = (
+                    channel.guild.id
+                )
 
             except (
                 discord.HTTPException,
@@ -195,38 +323,23 @@ async def restore_events(planer):
                     event_id
                 )
 
-                try:
-
-                    await delete_location_message(
+                cleanup_successful = (
+                    await cleanup_missing_event(
                         planer,
+                        event_id,
                         event_data
                     )
+                )
 
-                except discord.NotFound:
+                if cleanup_successful:
 
-                    event_data.pop(
-                        "location_message_id",
-                        None
-                    )
-
-                except (
-                    discord.HTTPException,
-                    ValueError,
-                    TypeError,
-                    KeyError
-                ):
-
-                    failed_events += 1
-
-                    logger.exception(
-                        "Verbliebene Standortnachricht "
-                        "konnte nicht entfernt werden: %s",
+                    removed_events.append(
                         event_id
                     )
 
-                    continue
+                else:
 
-                removed_events.append(event_id)
+                    failed_events += 1
 
                 continue
 
@@ -246,6 +359,105 @@ async def restore_events(planer):
                 )
 
                 continue
+
+            # =================================================
+            # ABLAUFDATUM ÜBERPRÜFEN
+            # =================================================
+
+            try:
+
+                expiration_date = get_expiration_date(
+                    event_data
+                )
+
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                OverflowError
+            ):
+
+                failed_events += 1
+
+                logger.exception(
+                    "Ablaufdatum konnte nicht "
+                    "ermittelt werden | Event: %s",
+                    event_id
+                )
+
+                continue
+
+            if now >= expiration_date:
+
+                expired_events += 1
+
+                logger.info(
+                    "Veranstaltung bereits abgelaufen. "
+                    "Kein neuer Thread wird erstellt "
+                    "| Event: %s",
+                    event_id
+                )
+
+                # Die automatische Bereinigung
+                # übernimmt die vollständige Löschung
+                # nach Abschluss der Initialisierung.
+
+                continue
+
+            # =================================================
+            # VERANSTALTUNGSTHREAD WIEDERHERSTELLEN
+            # =================================================
+
+            try:
+
+                thread = await restore_event_thread(
+                    planer,
+                    event_data,
+                    message=message
+                )
+
+                if thread is None:
+
+                    failed_threads += 1
+
+                    logger.warning(
+                        "Veranstaltungsthread konnte "
+                        "nicht vollständig wiederhergestellt "
+                        "werden | Event: %s",
+                        event_id
+                    )
+
+                else:
+
+                    restored_threads += 1
+
+                    logger.info(
+                        "Veranstaltungsthread verfügbar "
+                        "| Event: %s | Thread: %s",
+                        event_id,
+                        thread.id
+                    )
+
+            except (
+                discord.HTTPException,
+                AOMStorageError,
+                ValueError,
+                TypeError,
+                KeyError
+            ):
+
+                failed_threads += 1
+
+                logger.exception(
+                    "Fehler bei der Wiederherstellung "
+                    "des Veranstaltungsthreads "
+                    "| Event: %s",
+                    event_id
+                )
+
+            # Auch bei einem Threadfehler wird
+            # versucht, die Veranstaltung selbst
+            # vollständig wiederherzustellen.
 
             # =================================================
             # NEUES LAYOUT ERSTELLEN UND ANZEIGEN
@@ -293,6 +505,9 @@ async def restore_events(planer):
                 # Bei einem Layoutfehler bleiben sowohl
                 # die Veranstaltungsdaten als auch die
                 # bisherige Standortnachricht erhalten.
+                #
+                # Ein bereits erstellter Thread wird
+                # ebenfalls nicht gelöscht.
 
                 continue
 
@@ -368,10 +583,16 @@ async def restore_events(planer):
             "Wiederhergestellt: %s | "
             "Fehlgeschlagen: %s | "
             "Entfernt: %s | "
-            "Standortfehler: %s",
+            "Standortfehler: %s | "
+            "Verfügbare Threads: %s | "
+            "Threadfehler: %s | "
+            "Abgelaufene Veranstaltungen: %s",
             len(planer.events),
             restored_events,
             failed_events,
             len(removed_data),
-            failed_locations
+            failed_locations,
+            restored_threads,
+            failed_threads,
+            expired_events
         )

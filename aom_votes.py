@@ -1,3 +1,4 @@
+
 import logging
 from copy import deepcopy
 
@@ -14,6 +15,9 @@ from aom_storage import AOMStorageError
 logger = logging.getLogger(__name__)
 
 
+CLEAR_VOTES_VALUE = "__clear_votes__"
+
+
 async def update_votes(
     planer,
     interaction,
@@ -23,7 +27,9 @@ async def update_votes(
     toggle_value=None
 ):
 
-    await interaction.response.defer()
+    await interaction.response.defer(
+        thinking=False
+    )
 
     async with planer.event_lock:
 
@@ -38,9 +44,13 @@ async def update_votes(
             return
 
         if (
-            interaction.channel_id != event_data["channel_id"]
+            interaction.channel_id not in planer.channel_ids
+            or interaction.channel_id != event_data["channel_id"]
             or interaction.message is None
             or interaction.message.id != event_data["message_id"]
+            or planer.bot.user is None
+            or interaction.message.author.id != planer.bot.user.id
+            or planer.is_start_message(interaction.message)
         ):
 
             await interaction.followup.send(
@@ -57,6 +67,20 @@ async def update_votes(
             str(value)
             for value in (selected_values or [])
         }
+
+        # Die Rücknahmeoption hat Vorrang.
+        # Es werden ausschließlich die Stimmen
+        # des aktuellen Nutzers entfernt.
+
+        if CLEAR_VOTES_VALUE in selected:
+
+            selected.clear()
+
+            toggle_value = None
+
+        # ====================================================
+        # TERMINABSTIMMUNG
+        # ====================================================
 
         if category is None:
 
@@ -97,6 +121,7 @@ async def update_votes(
                 if toggle_value is not None:
 
                     if date != toggle_value:
+
                         continue
 
                     should_vote = user_id not in voters
@@ -106,13 +131,18 @@ async def update_votes(
                     should_vote = date in selected
 
                 voters[:] = [
-                    voter for voter in voters
+                    voter
+                    for voter in voters
                     if voter != user_id
                 ]
 
                 if should_vote:
 
                     voters.append(user_id)
+
+        # ====================================================
+        # WUNSCHABSTIMMUNG
+        # ====================================================
 
         else:
 
@@ -168,6 +198,7 @@ async def update_votes(
                 if toggle_value is not None:
 
                     if wish_id != toggle_value:
+
                         continue
 
                     should_vote = user_id not in voters
@@ -177,13 +208,18 @@ async def update_votes(
                     should_vote = wish_id in selected
 
                 voters[:] = [
-                    voter for voter in voters
+                    voter
+                    for voter in voters
                     if voter != user_id
                 ]
 
                 if should_vote:
 
                     voters.append(user_id)
+
+        # ====================================================
+        # LAYOUT ERSTELLEN
+        # ====================================================
 
         try:
 
@@ -194,6 +230,33 @@ async def update_votes(
             )
 
             event_data["page"] = 0
+
+        except (ValueError, TypeError, KeyError):
+
+            event_data.clear()
+
+            event_data.update(
+                previous_data
+            )
+
+            logger.exception(
+                "Abstimmungslayout konnte nicht "
+                "erstellt werden."
+            )
+
+            await interaction.followup.send(
+                "Die Abstimmung konnte nicht "
+                "verarbeitet werden. "
+                "Deine bisherigen Stimmen bleiben erhalten.",
+                ephemeral=True
+            )
+            return
+
+        # ====================================================
+        # ABSTIMMUNG SPEICHERN
+        # ====================================================
+
+        try:
 
             planer.save_events()
 
@@ -215,6 +278,10 @@ async def update_votes(
                 ephemeral=True
             )
             return
+
+        # ====================================================
+        # ÖFFENTLICHE VERANSTALTUNG AKTUALISIEREN
+        # ====================================================
 
         try:
 
@@ -251,6 +318,10 @@ async def update_votes(
         )
 
 
+# ============================================================
+# TERMINSTIMMEN SETZEN
+# ============================================================
+
 async def set_date_votes(
     planer,
     interaction,
@@ -265,6 +336,10 @@ async def set_date_votes(
         selected_values=selected_dates
     )
 
+
+# ============================================================
+# WUNSCHSTIMMEN SETZEN
+# ============================================================
 
 async def set_wish_votes(
     planer,
@@ -283,6 +358,48 @@ async def set_wish_votes(
     )
 
 
+# ============================================================
+# TERMINSTIMMEN ZURÜCKNEHMEN
+# ============================================================
+
+async def clear_date_votes(
+    planer,
+    interaction,
+    event_id
+):
+
+    await update_votes(
+        planer,
+        interaction,
+        event_id,
+        selected_values=[]
+    )
+
+
+# ============================================================
+# WUNSCHSTIMMEN ZURÜCKNEHMEN
+# ============================================================
+
+async def clear_wish_votes(
+    planer,
+    interaction,
+    event_id,
+    category
+):
+
+    await update_votes(
+        planer,
+        interaction,
+        event_id,
+        category=category,
+        selected_values=[]
+    )
+
+
+# ============================================================
+# EINZELNE TERMINSTIMME UMSCHALTEN
+# ============================================================
+
 async def toggle_date_vote(
     planer,
     interaction,
@@ -297,6 +414,10 @@ async def toggle_date_vote(
         toggle_value=date
     )
 
+
+# ============================================================
+# EINZELNE WUNSCHSTIMME UMSCHALTEN
+# ============================================================
 
 async def toggle_wish_vote(
     planer,

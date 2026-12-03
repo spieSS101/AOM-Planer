@@ -522,7 +522,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             self.add_text(
                 f"**Ort:** {location}"
-                + EXTRA_LARGE_SPACE
+                + MEDIUM_SPACE
                 + "\u200b"
             )
 
@@ -530,7 +530,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             self.add_text(
                 "\u200b"
-                + EXTRA_LARGE_SPACE
+                + MEDIUM_SPACE
                 + "# 📅 Terminabstimmung"
             )
 

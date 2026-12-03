@@ -347,8 +347,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.build_management()
         self.build_footer()
 
-        self.add_optional_separators()
-
+      
     def add_text(self, content):
 
         self.container.add_item(

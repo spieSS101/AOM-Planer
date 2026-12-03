@@ -354,9 +354,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.page = 0
         self.page_count = 1
 
-        # Eine einzige durchgehende Veranstaltungsbox
-        # mit dem ursprünglichen dunkelgrünen Farbakzent.
-
         self.container = discord.ui.Container(
             accent_colour=EVENT_COLOR
         )
@@ -504,7 +501,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # AUSTAUSCH UND PLANUNG
+    # CHAT
     # ========================================================
 
     def build_thread(self):
@@ -530,7 +527,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # ORT, CHATBEREICH UND TERMINABSTIMMUNG
+    # ORT, CHAT UND TERMINABSTIMMUNG
     # ========================================================
 
     def build_dates(self):
@@ -550,20 +547,13 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         if thread_url:
 
-            # Ort und Chatüberschrift innerhalb derselben
-            # Veranstaltungsbox mit mittlerem Abstand.
-
             self.add_text(
                 f"**Ort:** {location}"
                 + MEDIUM_SPACE
-                + "# 💬 Austausch & Planung"
-                + "\n"
-                + "Chat für Ideen, Absprachen und offene Fragen."
+                + "# 💬 Chat"
             )
 
             self.build_thread()
-
-            # Abstand zwischen Chatbutton und Terminabstimmung.
 
             self.add_text(
                 "\u200b"

@@ -1,7 +1,41 @@
+from datetime import datetime, timezone
+
 import discord
 
 from aom_dates import parse_date
 from aom_location import convert_location_url, LocationError
+
+
+def sort_dates(values):
+
+    recognized = []
+    unrecognized = []
+
+    for value in values:
+
+        try:
+
+            parsed = datetime.strptime(
+                value,
+                "%d.%m.%Y"
+            )
+
+            recognized.append(
+                (parsed, value)
+            )
+
+        except ValueError:
+
+            unrecognized.append(value)
+
+    recognized.sort(
+        key=lambda item: item[0]
+    )
+
+    return [
+        value
+        for _, value in recognized
+    ] + unrecognized
 
 
 class AOMEventModal(discord.ui.Modal):
@@ -29,7 +63,7 @@ class AOMEventModal(discord.ui.Modal):
 
     dates = discord.ui.TextInput(
         label="Terminvorschläge",
-        placeholder="Bitte gib den Wochentag und das genaue Datum an",
+        placeholder="z.B. Freitag, 12.12.2026 oder nächstes Wochenende",
         style=discord.TextStyle.paragraph,
         max_length=500,
         required=True
@@ -51,8 +85,6 @@ class AOMEventModal(discord.ui.Modal):
 
     async def on_submit(self, interaction):
 
-        valid_dates = set()
-
         lines = [
             line.strip()
             for line in self.dates.value.splitlines()
@@ -67,31 +99,25 @@ class AOMEventModal(discord.ui.Modal):
             )
             return
 
+        valid_dates = []
+        seen_dates = set()
+
         for line in lines:
 
-            try:
+            parsed_date = parse_date(line)
 
-                parsed_date = parse_date(line)
+            normalized = parsed_date.casefold()
 
-                valid_dates.add(parsed_date)
+            if normalized not in seen_dates:
 
-            except ValueError:
+                seen_dates.add(normalized)
 
-                await interaction.response.send_message(
-                    f"Der Termin „{line}“ konnte nicht erkannt "
-                    "werden oder liegt in der Vergangenheit.\n\n"
-                    "Bitte gib ein gültiges zukünftiges Datum an.",
-                    ephemeral=True
-                )
-                return
+                valid_dates.append(parsed_date)
 
         event_data = {
             "name": self.event_name.value.strip(),
             "description": self.description.value.strip(),
-            "dates": [
-                date.strftime("%d.%m.%Y")
-                for date in sorted(valid_dates)
-            ],
+            "dates": sort_dates(valid_dates),
             "time": self.event_time.value.strip(),
             "location": self.location.value.strip(),
             "location_url": None,
@@ -224,6 +250,10 @@ class AOMLocationView(discord.ui.View):
                 "latitude": location_data["latitude"],
                 "longitude": location_data["longitude"]
             })
+
+        self.event_data["created_at"] = datetime.now(
+            timezone.utc
+        ).isoformat()
 
         self.stop()
 

@@ -9,6 +9,7 @@ from aom_embeds import (
 )
 
 from aom_storage import AOMStorageError
+from aom_location_edit import delete_location_message
 
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,9 @@ def get_event(planer, interaction, event_id):
         return None
 
     if interaction.channel_id != event_data["channel_id"]:
+        return None
+
+    if event_data["channel_id"] not in planer.channel_ids:
         return None
 
     return event_data
@@ -493,7 +497,8 @@ async def open_event_delete(
 
     await interaction.response.send_message(
         "**Veranstaltung endgültig löschen?**\n\n"
-        "Alle Termine, Wünsche und Stimmen "
+        "Alle Termine, Wünsche, Stimmen und "
+        "zugehörigen Standortnachrichten "
         "werden ebenfalls gelöscht.",
         view=AOMDeleteConfirmView(
             planer,
@@ -679,6 +684,16 @@ async def delete_event(
                     event_data["channel_id"]
                 )
 
+            if not isinstance(
+                channel, discord.TextChannel
+            ):
+
+                await interaction.followup.send(
+                    "Der Veranstaltungskanal ist ungültig.",
+                    ephemeral=True
+                )
+                return False
+
             message = await channel.fetch_message(
                 event_data["message_id"]
             )
@@ -691,11 +706,29 @@ async def delete_event(
                 )
                 return False
 
+            if planer.is_start_message(message):
+
+                logger.warning(
+                    "Manuelle Löschung verweigert: "
+                    "Permanente Startnachricht erkannt."
+                )
+
+                await interaction.followup.send(
+                    "Die permanente Startnachricht "
+                    "darf nicht gelöscht werden.",
+                    ephemeral=True
+                )
+                return False
+
             await message.delete()
 
         except discord.NotFound:
 
-            pass
+            logger.info(
+                "Veranstaltungsnachricht existiert "
+                "bereits nicht mehr: %s",
+                event_id
+            )
 
         except discord.HTTPException:
 
@@ -708,6 +741,49 @@ async def delete_event(
                 ephemeral=True
             )
             return False
+
+        # Zugehörige Standortnachricht entfernen
+
+        try:
+
+            await delete_location_message(
+                planer,
+                event_data
+            )
+
+        except discord.NotFound:
+
+            event_data.pop(
+                "location_message_id",
+                None
+            )
+
+        except (
+            discord.HTTPException,
+            ValueError
+        ):
+
+            logger.exception(
+                "Zugehörige Standortnachricht konnte "
+                "nicht gelöscht werden | Event: %s",
+                event_id
+            )
+
+            await interaction.followup.send(
+                "Die Veranstaltung wurde gelöscht, "
+                "aber die zugehörige Standortnachricht "
+                "konnte noch nicht entfernt werden."
+                "\n\n"
+                "Bitte versuche die Löschung erneut.",
+                ephemeral=True
+            )
+
+            # Daten behalten, damit die Löschung
+            # erneut versucht werden kann.
+
+            return False
+
+        # Veranstaltung dauerhaft aus dem Speicher entfernen
 
         del planer.events[event_id]
 
@@ -725,7 +801,7 @@ async def delete_event(
             )
 
             await interaction.followup.send(
-                "Die Veranstaltungsnachricht wurde gelöscht, "
+                "Die Veranstaltungsnachrichten wurden gelöscht, "
                 "aber die Speicherdatei konnte nicht "
                 "aktualisiert werden.",
                 ephemeral=True
@@ -733,7 +809,8 @@ async def delete_event(
             return False
 
         logger.info(
-            "Veranstaltung dauerhaft gelöscht | Event: %s | Nutzer: %s",
+            "Veranstaltung inklusive Standortnachricht "
+            "dauerhaft gelöscht | Event: %s | Nutzer: %s",
             event_id,
             interaction.user.id
         )

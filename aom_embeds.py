@@ -1,4 +1,3 @@
-
 from datetime import datetime
 from hashlib import sha256
 from zoneinfo import ZoneInfo
@@ -9,6 +8,8 @@ import discord
 BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
 
 MAX_SELECT_OPTIONS = 25
+MAX_MESSAGE_COMPONENTS = 40
+MAX_MESSAGE_TEXT = 4000
 
 
 WEEKDAYS = (
@@ -94,6 +95,35 @@ def get_deletion_date(event_data):
     ).astimezone(BERLIN_TIMEZONE)
 
 
+def validate_layout_limits(layout):
+
+    component_count = sum(
+        1 for _ in layout.walk_children()
+    )
+
+    if component_count > MAX_MESSAGE_COMPONENTS:
+
+        raise ValueError(
+            f"Das Komponentenlimit wurde überschritten "
+            f"({component_count}/{MAX_MESSAGE_COMPONENTS})."
+        )
+
+    text_length = sum(
+        len(item.content)
+        for item in layout.walk_children()
+        if isinstance(item, discord.ui.TextDisplay)
+    )
+
+    if text_length > MAX_MESSAGE_TEXT:
+
+        raise ValueError(
+            f"Das Textlimit der Veranstaltung "
+            f"wurde überschritten "
+            f"({text_length}/{MAX_MESSAGE_TEXT} Zeichen). "
+            "Bitte kürze oder entferne bestehende Inhalte."
+        )
+
+
 class AOMEventLayout(discord.ui.LayoutView):
 
     def __init__(
@@ -169,17 +199,9 @@ class AOMEventLayout(discord.ui.LayoutView):
             event["location"]
         )
 
-        self.add_text(
-            f"# {name}\n"
-            f"{description}"
-        )
-
-        self.add_separator(
-            large=True,
-            visible=False
-        )
-
         content = (
+            f"# {name}\n"
+            f"{description}\n\n"
             f"**🕒 Uhrzeit:** {event_time}\n"
             f"**📍 Ort:** {location}"
         )
@@ -210,10 +232,6 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         self.add_separator(large=True)
 
-        self.add_text(
-            "# 📅 Terminabstimmung"
-        )
-
         dates = sorted(
             self.event_data["dates"],
             key=date_sort_key
@@ -222,6 +240,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         if not dates:
 
             self.add_text(
+                "# 📅 Terminabstimmung\n\n"
                 "*Keine Terminvorschläge vorhanden.*"
             )
 
@@ -252,16 +271,33 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             date_mapping[key] = date
 
+            try:
+
+                parsed = datetime.strptime(
+                    date,
+                    "%d.%m.%Y"
+                )
+
+                option_label = (
+                    f"{WEEKDAYS[parsed.weekday()]}, "
+                    f"{date}"
+                )
+
+            except ValueError:
+
+                option_label = date
+
             options.append(
                 discord.SelectOption(
-                    label=formatted[:100],
+                    label=option_label[:100],
                     value=key,
                     description=f"👍 {votes} Stimmen"
                 )
             )
 
         self.add_text(
-            "\n".join(lines)
+            "# 📅 Terminabstimmung\n\n"
+            + "\n".join(lines)
         )
 
         select = discord.ui.Select(
@@ -401,10 +437,12 @@ class AOMEventLayout(discord.ui.LayoutView):
             WISH_CATEGORIES
         ):
 
-            self.add_separator(
-                large=True,
-                visible=(index != 0)
-            )
+            if index != 0:
+
+                self.add_separator(
+                    large=True,
+                    visible=True
+                )
 
             self.build_category(category)
 
@@ -517,8 +555,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     def build_management(self):
-
-        self.add_separator(large=True)
 
         votes_button = discord.ui.Button(
             label="Stimmen",
@@ -634,8 +670,12 @@ def create_event_layout(
     page=0
 ):
 
-    return AOMEventLayout(
+    layout = AOMEventLayout(
         planer,
         event_data,
         page=0
     )
+
+    validate_layout_limits(layout)
+
+    return layout

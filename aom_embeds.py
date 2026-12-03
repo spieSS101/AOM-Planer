@@ -30,6 +30,10 @@ LARGE_SPACE = "\n\u200b\n\u200b\n"
 
 EXTRA_LARGE_SPACE = "\n\u200b\n\u200b\n\u200b\n"
 
+EVENT_COLOR = discord.Colour.dark_teal()
+
+CHAT_COLOR = discord.Colour(0x5865F2)
+
 
 WEEKDAYS = (
     "Montag",
@@ -144,7 +148,6 @@ def validate_layout_limits(layout):
 
 # ============================================================
 # PRIVATE STIMMENRÜCKNAHME
-# Sonderlösung für vollständig belegte Kategorien
 # ============================================================
 
 class AOMClearVotesView(discord.ui.View):
@@ -353,8 +356,11 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.page = 0
         self.page_count = 1
 
+        # Erster Container:
+        # Veranstaltungsname, Beschreibung und Standort
+
         self.container = discord.ui.Container(
-            accent_colour=discord.Colour.dark_teal()
+            accent_colour=EVENT_COLOR
         )
 
         self.add_item(self.container)
@@ -362,6 +368,34 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.build_header()
 
         self.build_location()
+
+        thread_url = get_thread_url(
+            self.event_data
+        )
+
+        if thread_url:
+
+            location = discord.utils.escape_markdown(
+                self.event_data["location"]
+            )
+
+            self.add_text(
+                f"**Ort:** {location}"
+            )
+
+            # Zweiter Container:
+            # Eigenständiger, blauer Chatbereich
+
+            self.build_thread()
+
+            # Dritter Container:
+            # Abstimmungen, Teilnahme und Verwaltung
+
+            self.container = discord.ui.Container(
+                accent_colour=EVENT_COLOR
+            )
+
+            self.add_item(self.container)
 
         self.build_dates()
 
@@ -500,7 +534,47 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # ORT, CHAT UND TERMINABSTIMMUNG
+    # EIGENSTÄNDIGER CHATBEREICH
+    # ========================================================
+
+    def build_thread(self):
+
+        thread_url = get_thread_url(
+            self.event_data
+        )
+
+        if not thread_url:
+
+            return
+
+        chat_container = discord.ui.Container(
+            accent_colour=CHAT_COLOR
+        )
+
+        chat_container.add_item(
+            discord.ui.TextDisplay(
+                "# 💬 Austausch & Planung"
+                + "\n"
+                + "Chat für Ideen, Absprachen und offene Fragen."
+            )
+        )
+
+        thread_button = discord.ui.Button(
+            label="Chat öffnen",
+            style=discord.ButtonStyle.link,
+            url=thread_url
+        )
+
+        chat_container.add_item(
+            discord.ui.ActionRow(
+                thread_button
+            )
+        )
+
+        self.add_item(chat_container)
+
+    # ========================================================
+    # TERMINABSTIMMUNG
     # ========================================================
 
     def build_dates(self):
@@ -510,10 +584,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             key=date_sort_key
         )
 
-        location = discord.utils.escape_markdown(
-            self.event_data["location"]
-        )
-
         thread_url = get_thread_url(
             self.event_data
         )
@@ -521,20 +591,14 @@ class AOMEventLayout(discord.ui.LayoutView):
         if thread_url:
 
             self.add_text(
-                f"**Ort:** {location}"
-                + MEDIUM_SPACE
-                + "\u200b"
-            )
-
-            self.build_thread()
-
-            self.add_text(
-                "\u200b"
-                + MEDIUM_SPACE
-                + "# 📅 Terminabstimmung"
+                "# 📅 Terminabstimmung"
             )
 
         else:
+
+            location = discord.utils.escape_markdown(
+                self.event_data["location"]
+            )
 
             self.add_text(
                 f"**Ort:** {location}"
@@ -631,10 +695,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             from aom_votes import set_date_votes
 
             values = list(select.values)
-
-            # Die Rücknahmeoption wird ausdrücklich
-            # an die neue Abstimmungslogik übergeben.
-            # Eine leere Auswahl entfernt keine Stimmen.
 
             if CLEAR_VOTES_VALUE in values:
 
@@ -763,33 +823,6 @@ class AOMEventLayout(discord.ui.LayoutView):
                 attendance_button,
                 decline_button,
                 participants_button
-            )
-        )
-
-    # ========================================================
-    # VERLINKUNG ZUM VERANSTALTUNGSCHAT
-    # ========================================================
-
-    def build_thread(self):
-
-        thread_url = get_thread_url(
-            self.event_data
-        )
-
-        if not thread_url:
-
-            return
-
-        thread_button = discord.ui.Button(
-            label="Chat",
-            emoji="💬",
-            style=discord.ButtonStyle.link,
-            url=thread_url
-        )
-
-        self.container.add_item(
-            discord.ui.ActionRow(
-                thread_button
             )
         )
 
@@ -931,10 +964,6 @@ class AOMEventLayout(discord.ui.LayoutView):
                 from aom_votes import set_wish_votes
 
                 values = list(select.values)
-
-                # Stimmen werden grundsätzlich ergänzt.
-                # Nur die ausdrückliche Rücknahmeoption
-                # entfernt bisherige eigene Stimmen.
 
                 if CLEAR_VOTES_VALUE in values:
 

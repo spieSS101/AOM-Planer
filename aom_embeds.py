@@ -1,3 +1,4 @@
+
 from datetime import datetime
 from hashlib import sha256
 from zoneinfo import ZoneInfo
@@ -10,6 +11,8 @@ BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
 MAX_SELECT_OPTIONS = 25
 MAX_MESSAGE_COMPONENTS = 40
 MAX_MESSAGE_TEXT = 4000
+
+CLEAR_VOTES_VALUE = "__clear_votes__"
 
 
 WEEKDAYS = (
@@ -26,7 +29,7 @@ WEEKDAYS = (
 WISH_CATEGORIES = {
     "alcohol": "🍺 Alkohol",
     "food": "🍕 Essen & Snacks",
-    "other": "🥤 Sonstiges & alkoholfreie Getränke"
+    "other": "🥤 Sonstiges & Softdrinks"
 }
 
 
@@ -199,38 +202,111 @@ class AOMEventLayout(discord.ui.LayoutView):
             event["location"]
         )
 
-        content = (
-            f"# {name}\n"
-            f"{description}\n\n"
-            f"**🕒 Uhrzeit:** {event_time}\n"
+        location_button = discord.ui.Button(
+            label=(
+                "Standort bearbeiten"
+                if event.get("location_url")
+                else "Standortlink hinzufügen"
+            ),
+            emoji="📍",
+            style=discord.ButtonStyle.secondary,
+            custom_id=(
+                f"aom:location:edit:{self.event_id}"
+            )
+        )
+
+        async def location_callback(interaction):
+
+            from aom_location_edit import (
+                open_location_modal
+            )
+
+            await open_location_modal(
+                self.planer,
+                interaction,
+                self.event_id
+            )
+
+        location_button.callback = location_callback
+
+        self.container.add_item(
+            discord.ui.Section(
+                discord.ui.TextDisplay(
+                    f"# {name}\n{description}"
+                ),
+                accessory=location_button
+            )
+        )
+
+        time_content = (
+            f"**🕒 Uhrzeit:** {event_time}"
+        )
+
+        location_content = (
             f"**📍 Ort:** {location}"
         )
 
-        links = []
+        google_url = event.get("google_maps")
+        apple_url = event.get("apple_maps")
 
-        if event.get("google_maps"):
+        if google_url and apple_url:
 
-            links.append(
-                f'[Google Maps]({event["google_maps"]})'
+            self.container.add_item(
+                discord.ui.Section(
+                    discord.ui.TextDisplay(
+                        time_content
+                    ),
+                    accessory=discord.ui.Button(
+                        label="Google Maps",
+                        style=discord.ButtonStyle.link,
+                        url=google_url
+                    )
+                )
             )
 
-        if event.get("apple_maps"):
-
-            links.append(
-                f'[Apple Karten]({event["apple_maps"]})'
+            self.container.add_item(
+                discord.ui.Section(
+                    discord.ui.TextDisplay(
+                        location_content
+                    ),
+                    accessory=discord.ui.Button(
+                        label="Apple Karten",
+                        style=discord.ButtonStyle.link,
+                        url=apple_url
+                    )
+                )
             )
 
-        if links:
+        elif google_url or apple_url:
 
-            content += (
-                "\n" + " | ".join(links)
+            self.container.add_item(
+                discord.ui.Section(
+                    discord.ui.TextDisplay(
+                        f"{time_content}\n"
+                        f"{location_content}"
+                    ),
+                    accessory=discord.ui.Button(
+                        label=(
+                            "Google Maps"
+                            if google_url
+                            else "Apple Karten"
+                        ),
+                        style=discord.ButtonStyle.link,
+                        url=google_url or apple_url
+                    )
+                )
             )
 
-        self.add_text(content)
+        else:
+
+            self.add_text(
+                f"{time_content}\n"
+                f"{location_content}"
+            )
 
     def build_dates(self):
 
-        self.add_separator(large=True)
+        self.add_separator()
 
         dates = sorted(
             self.event_data["dates"],
@@ -240,7 +316,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         if not dates:
 
             self.add_text(
-                "# 📅 Terminabstimmung\n\n"
+                "## 📅 Terminabstimmung\n"
                 "*Keine Terminvorschläge vorhanden.*"
             )
 
@@ -252,7 +328,6 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         lines = []
         options = []
-
         date_mapping = {}
 
         for date in dates:
@@ -264,7 +339,7 @@ class AOMEventLayout(discord.ui.LayoutView):
             formatted = format_date(date)
 
             lines.append(
-                f"{formatted} · 👍 {votes}"
+                f"**{formatted}** · 👍 {votes}"
             )
 
             key = date_button_key(date)
@@ -291,18 +366,29 @@ class AOMEventLayout(discord.ui.LayoutView):
                 discord.SelectOption(
                     label=option_label[:100],
                     value=key,
-                    description=f"👍 {votes} Stimmen"
+                    description=f"{votes} Stimmen"
                 )
             )
 
+        options.append(
+            discord.SelectOption(
+                label="Eigene Stimmen zurücknehmen",
+                value=CLEAR_VOTES_VALUE,
+                description=(
+                    "Entfernt deine Stimmen für alle Termine"
+                ),
+                emoji="↩️"
+            )
+        )
+
         self.add_text(
-            "# 📅 Terminabstimmung\n\n"
+            "## 📅 Terminabstimmung\n"
             + "\n".join(lines)
         )
 
         select = discord.ui.Select(
             placeholder="Termine auswählen",
-            min_values=0,
+            min_values=1,
             max_values=len(options),
             options=options,
             custom_id=(
@@ -314,11 +400,19 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             from aom_votes import set_date_votes
 
-            selected_dates = [
-                date_mapping[value]
-                for value in select.values
-                if value in date_mapping
-            ]
+            values = list(select.values)
+
+            if CLEAR_VOTES_VALUE in values:
+
+                selected_dates = []
+
+            else:
+
+                selected_dates = [
+                    date_mapping[value]
+                    for value in values
+                    if value in date_mapping
+                ]
 
             await set_date_votes(
                 self.planer,
@@ -335,10 +429,10 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_attendance(self):
 
-        self.add_separator(large=True)
+        self.add_separator()
 
         self.add_text(
-            "# 👥 Teilnahme"
+            "## 👥 Teilnahme"
         )
 
         attendees = self.event_data.get(
@@ -405,17 +499,9 @@ class AOMEventLayout(discord.ui.LayoutView):
                 self.event_id
             )
 
-        attendance_button.callback = (
-            attendance_callback
-        )
-
-        decline_button.callback = (
-            decline_callback
-        )
-
-        participants_button.callback = (
-            participants_callback
-        )
+        attendance_button.callback = attendance_callback
+        decline_button.callback = decline_callback
+        participants_button.callback = participants_callback
 
         self.container.add_item(
             discord.ui.ActionRow(
@@ -427,10 +513,10 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_wishes(self):
 
-        self.add_separator(large=True)
+        self.add_separator()
 
         self.add_text(
-            "# 🛒 Was wird benötigt?"
+            "## 🛒 Was wird benötigt?"
         )
 
         for index, category in enumerate(
@@ -439,10 +525,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             if index != 0:
 
-                self.add_separator(
-                    large=True,
-                    visible=True
-                )
+                self.add_separator()
 
             self.build_category(category)
 
@@ -477,23 +560,6 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         add_button.callback = add_callback
 
-        self.container.add_item(
-            discord.ui.Section(
-                discord.ui.TextDisplay(
-                    f"## {WISH_CATEGORIES[category]}"
-                ),
-                accessory=add_button
-            )
-        )
-
-        if not sorted_wishes:
-
-            self.add_text(
-                "*Noch keine Wünsche vorhanden.*"
-            )
-
-            return
-
         lines = []
         options = []
 
@@ -508,7 +574,7 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
 
             lines.append(
-                f"{name}\u3000👍 {votes}"
+                f"**{name}**  👍 {votes}"
             )
 
             if len(options) < MAX_SELECT_OPTIONS:
@@ -517,13 +583,51 @@ class AOMEventLayout(discord.ui.LayoutView):
                     discord.SelectOption(
                         label=wish["name"][:100],
                         value=str(wish["wish_id"]),
-                        description=f"👍 {votes} Stimmen"
+                        description=f"{votes} Stimmen"
                     )
                 )
 
-        self.add_text(
-            "\n".join(lines)
+        heading = (
+            f"### {WISH_CATEGORIES[category]}"
         )
+
+        if lines:
+
+            content = (
+                heading + "\n" + "\n".join(lines)
+            )
+
+        else:
+
+            content = (
+                heading
+                + "\n*Noch keine Wünsche vorhanden.*"
+            )
+
+        self.container.add_item(
+            discord.ui.Section(
+                discord.ui.TextDisplay(content),
+                accessory=add_button
+            )
+        )
+
+        if not sorted_wishes:
+
+            return
+
+        if len(options) < MAX_SELECT_OPTIONS:
+
+            options.append(
+                discord.SelectOption(
+                    label="Eigene Stimmen zurücknehmen",
+                    value=CLEAR_VOTES_VALUE,
+                    description=(
+                        "Entfernt deine Stimmen "
+                        "in dieser Kategorie"
+                    ),
+                    emoji="↩️"
+                )
+            )
 
         select = discord.ui.Select(
             placeholder="Wünsche auswählen",
@@ -540,12 +644,18 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             from aom_votes import set_wish_votes
 
+            values = list(select.values)
+
+            if CLEAR_VOTES_VALUE in values:
+
+                values = []
+
             await set_wish_votes(
                 self.planer,
                 interaction,
                 self.event_id,
                 category,
-                list(select.values)
+                values
             )
 
         select.callback = select_callback
@@ -633,11 +743,8 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
 
         votes_button.callback = votes_callback
-
         wishes_button.callback = wishes_callback
-
         time_button.callback = time_callback
-
         delete_button.callback = delete_callback
 
         self.container.add_item(

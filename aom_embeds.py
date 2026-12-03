@@ -6,6 +6,8 @@ from copy import deepcopy
 
 import discord
 
+from aom_threads import get_thread_url
+
 
 BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
 
@@ -364,6 +366,8 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.build_dates()
 
         self.build_attendance()
+
+        self.build_thread()
 
         self.build_wishes()
 
@@ -739,6 +743,33 @@ class AOMEventLayout(discord.ui.LayoutView):
                 attendance_button,
                 decline_button,
                 participants_button
+            )
+        )
+
+    # ========================================================
+    # VERLINKUNG ZUM VERANSTALTUNGSTHREAD
+    # ========================================================
+
+    def build_thread(self):
+
+        thread_url = get_thread_url(
+            self.event_data
+        )
+
+        if not thread_url:
+
+            return
+
+        thread_button = discord.ui.Button(
+            label="Thread öffnen",
+            emoji="💬",
+            style=discord.ButtonStyle.link,
+            url=thread_url
+        )
+
+        self.container.add_item(
+            discord.ui.ActionRow(
+                thread_button
             )
         )
 

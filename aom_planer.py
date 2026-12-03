@@ -33,11 +33,6 @@ from aom_restore import (
     restore_events
 )
 
-from aom_location_edit import (
-    create_location_message,
-    register_location_views
-)
-
 
 logger = logging.getLogger(__name__)
 
@@ -112,8 +107,6 @@ class AOMPlaner(commands.Cog):
         )
 
         register_event_views(self)
-
-        register_location_views(self)
 
         self.cleanup.start()
 
@@ -255,16 +248,12 @@ class AOMPlaner(commands.Cog):
 
         event_data["declined"] = []
 
-        event_data["location_pending"] = not bool(
-            event_data.get("location_url")
-        )
+        event_data["location_pending"] = False
 
         event_data.pop(
             "location_message_id",
             None
         )
-
-        location_message_failed = False
 
         async with self.event_lock:
 
@@ -276,24 +265,23 @@ class AOMPlaner(commands.Cog):
                     page=0
                 )
 
-            except ValueError as error:
+            except (
+                ValueError,
+                TypeError,
+                KeyError
+            ) as error:
 
-                logger.warning(
-                    "Veranstaltung wegen Layoutlimit "
-                    "abgelehnt | Event: %s | Grund: %s",
-                    event_id,
-                    error
+                logger.exception(
+                    "Veranstaltungslayout konnte nicht "
+                    "erstellt werden | Event: %s",
+                    event_id
                 )
 
                 await interaction.edit_original_response(
                     content=(
                         "Die Veranstaltung konnte "
                         "nicht erstellt werden.\n\n"
-                        f"{error}\n\n"
-                        "Du kannst es mit einem kürzeren "
-                        "Standortlink erneut versuchen "
-                        "oder die Veranstaltung mit "
-                        "kürzeren Eingaben neu erstellen."
+                        f"{error}"
                     )
                 )
                 return False
@@ -381,63 +369,12 @@ class AOMPlaner(commands.Cog):
                 )
                 return False
 
-            if event_data["location_pending"]:
-
-                try:
-
-                    await create_location_message(
-                        self,
-                        event_data
-                    )
-
-                    logger.info(
-                        "Zusätzliche Standortnachricht "
-                        "erstellt | Event: %s",
-                        event_id
-                    )
-
-                except (
-                    discord.HTTPException,
-                    AOMStorageError,
-                    ValueError
-                ):
-
-                    location_message_failed = True
-
-                    logger.exception(
-                        "Zusätzliche Standortnachricht "
-                        "konnte nicht erstellt werden "
-                        "| Event: %s",
-                        event_id
-                    )
-
         logger.info(
             "Veranstaltung erstellt und gespeichert: "
             "%s | ID: %s",
             event_data["name"],
             event_id
         )
-
-        if location_message_failed:
-
-            try:
-
-                await interaction.edit_original_response(
-                    content=(
-                        "Die Veranstaltung wurde erstellt, "
-                        "aber die zusätzliche Standortanfrage "
-                        "konnte nicht veröffentlicht werden."
-                    )
-                )
-
-            except discord.HTTPException:
-
-                logger.warning(
-                    "Fehlermeldung konnte nicht "
-                    "angezeigt werden."
-                )
-
-            return True
 
         try:
 

@@ -1,3 +1,4 @@
+
 import os
 import asyncio
 import logging
@@ -124,7 +125,7 @@ class AOMPlaner(commands.Cog):
 
         save_events(self.events)
 
-       def create_start_embed(self):
+    def create_start_embed(self):
 
         return discord.Embed(
             title="AOM – Alcoholic Operations Management",
@@ -136,6 +137,7 @@ class AOMPlaner(commands.Cog):
         )
 
     def is_start_message(self, message):
+
         if self.bot.user is None:
 
             return False

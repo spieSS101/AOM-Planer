@@ -1,3 +1,4 @@
+
 import logging
 from copy import deepcopy
 
@@ -30,25 +31,6 @@ def can_edit_location(user, event_data):
             permissions is not None
             and permissions.administrator
         )
-    )
-
-
-def create_location_embed(event_data):
-
-    event_name = discord.utils.escape_markdown(
-        event_data["name"]
-    )
-
-    return discord.Embed(
-        title="📍 Standortlink hinzufügen",
-        description=(
-            f"**Veranstaltung: {event_name}**\n\n"
-            "Für diese Veranstaltung wurde noch kein "
-            "Standortlink hinterlegt.\n\n"
-            "Du kannst einen Link von Google Maps "
-            "oder Apple Karten hinzufügen."
-        ),
-        color=discord.Color.blue()
     )
 
 
@@ -106,93 +88,52 @@ def is_location_message(
     )
 
 
-class AOMLocationEditButton(discord.ui.Button):
+async def open_location_modal(
+    planer,
+    interaction,
+    event_id
+):
 
-    def __init__(self, planer, event_id):
+    event_data = planer.events.get(event_id)
 
-        super().__init__(
-            label="Link hinzufügen",
-            emoji="📍",
-            style=discord.ButtonStyle.primary,
-            custom_id=f"aom:location:{event_id}"
+    if (
+        event_data is None
+        or interaction.channel_id
+        not in planer.channel_ids
+        or interaction.channel_id
+        != event_data["channel_id"]
+        or interaction.message is None
+        or interaction.message.id
+        != event_data.get("message_id")
+    ):
+
+        await interaction.response.send_message(
+            "Diese Veranstaltung ist nicht mehr verfügbar.",
+            ephemeral=True
         )
+        return
 
-        self.planer = planer
-        self.event_id = event_id
+    if not can_edit_location(
+        interaction.user,
+        event_data
+    ):
 
-    async def callback(self, interaction):
-
-        event_data = self.planer.events.get(
-            self.event_id
+        await interaction.response.send_message(
+            "Nur der Veranstaltungsersteller oder "
+            "Administratoren können den Standortlink "
+            "bearbeiten.",
+            ephemeral=True
         )
+        return
 
-        if event_data is None:
-
-            await interaction.response.send_message(
-                "Diese Veranstaltung existiert nicht mehr.",
-                ephemeral=True
-            )
-            return
-
-        if (
-            interaction.channel_id
-            not in self.planer.channel_ids
-            or interaction.channel_id
-            != event_data["channel_id"]
-            or interaction.message is None
-            or interaction.message.id
-            != event_data.get("location_message_id")
-        ):
-
-            await interaction.response.send_message(
-                "Diese Standortanfrage ist ungültig.",
-                ephemeral=True
-            )
-            return
-
-        if not can_edit_location(
-            interaction.user,
-            event_data
-        ):
-
-            await interaction.response.send_message(
-                "Nur der Veranstaltungsersteller oder "
-                "Administratoren können den "
-                "Standortlink hinzufügen.",
-                ephemeral=True
-            )
-            return
-
-        if event_data.get("location_url"):
-
-            await interaction.response.send_message(
-                "Für diese Veranstaltung wurde bereits "
-                "ein Standortlink hinterlegt.",
-                ephemeral=True
-            )
-            return
-
-        await interaction.response.send_modal(
-            AOMLocationEditModal(
-                self.planer,
-                self.event_id,
-                interaction.user.id
-            )
+    await interaction.response.send_modal(
+        AOMLocationEditModal(
+            planer,
+            event_id,
+            interaction.user.id,
+            event_data.get("location_url") or ""
         )
-
-
-class AOMLocationEditView(discord.ui.View):
-
-    def __init__(self, planer, event_id):
-
-        super().__init__(timeout=None)
-
-        self.add_item(
-            AOMLocationEditButton(
-                planer,
-                event_id
-            )
-        )
+    )
 
 
 class AOMLocationEditModal(discord.ui.Modal):
@@ -201,28 +142,52 @@ class AOMLocationEditModal(discord.ui.Modal):
         self,
         planer,
         event_id,
-        user_id
+        user_id,
+        current_url=""
     ):
 
         super().__init__(
-            title="Standortlink hinzufügen",
+            title="Standortlink bearbeiten",
             timeout=600
         )
 
         self.planer = planer
         self.event_id = event_id
         self.user_id = user_id
+        self.current_url = current_url
 
-    location_url = discord.ui.TextInput(
-        label="Google Maps oder Apple Karten",
-        placeholder=(
-            "https://maps.app.goo.gl/... "
-            "oder https://maps.apple.com/..."
-        ),
-        style=discord.TextStyle.paragraph,
-        max_length=MAX_LOCATION_URL_LENGTH,
-        required=True
-    )
+        self.location_url = discord.ui.TextInput(
+            label="Google Maps oder Apple Karten",
+            placeholder=(
+                "Kartenlink einfügen – "
+                "leer lassen zum Entfernen"
+            ),
+            style=discord.TextStyle.paragraph,
+            default=current_url or None,
+            max_length=MAX_LOCATION_URL_LENGTH,
+            required=False
+        )
+
+        self.add_item(self.location_url)
+
+    def is_valid_interaction(
+        self,
+        interaction,
+        event_data
+    ):
+
+        return (
+            event_data is not None
+            and interaction.user.id == self.user_id
+            and interaction.channel_id
+            in self.planer.channel_ids
+            and interaction.channel_id
+            == event_data["channel_id"]
+            and can_edit_location(
+                interaction.user,
+                event_data
+            )
+        )
 
     async def on_submit(self, interaction):
 
@@ -230,42 +195,24 @@ class AOMLocationEditModal(discord.ui.Modal):
             self.event_id
         )
 
-        if (
-            event_data is None
-            or interaction.user.id != self.user_id
-            or interaction.channel_id
-            not in self.planer.channel_ids
-            or interaction.channel_id
-            != event_data["channel_id"]
-            or not can_edit_location(
-                interaction.user,
-                event_data
-            )
+        if not self.is_valid_interaction(
+            interaction,
+            event_data
         ):
 
             await interaction.response.send_message(
-                "Diese Standortanfrage ist nicht mehr verfügbar.",
-                ephemeral=True
-            )
-            return
-
-        if event_data.get("location_url"):
-
-            await interaction.response.send_message(
-                "Es wurde bereits ein Standortlink hinterlegt.",
+                "Diese Standortbearbeitung ist "
+                "nicht mehr verfügbar.",
                 ephemeral=True
             )
             return
 
         url = self.location_url.value.strip()
 
-        if (
-            not url
-            or len(url) > MAX_LOCATION_URL_LENGTH
-        ):
+        if len(url) > MAX_LOCATION_URL_LENGTH:
 
             await interaction.response.send_message(
-                "Bitte gib einen gültigen Standortlink ein.",
+                "Der Standortlink ist zu lang.",
                 ephemeral=True
             )
             return
@@ -275,21 +222,50 @@ class AOMLocationEditModal(discord.ui.Modal):
             thinking=True
         )
 
-        try:
+        if url:
 
-            location_data = await convert_location_url(
-                url
-            )
+            try:
 
-        except LocationError as error:
-
-            await interaction.edit_original_response(
-                content=(
-                    "**Standort konnte nicht verarbeitet werden.**"
-                    f"\n\n{error}"
+                location_data = await convert_location_url(
+                    url
                 )
-            )
-            return
+
+            except LocationError as error:
+
+                await interaction.edit_original_response(
+                    content=(
+                        "**Standort konnte nicht "
+                        "verarbeitet werden.**"
+                        f"\n\n{error}"
+                    )
+                )
+                return
+
+            except Exception:
+
+                logger.exception(
+                    "Unerwarteter Fehler bei "
+                    "der Standortverarbeitung."
+                )
+
+                await interaction.edit_original_response(
+                    content=(
+                        "Der Kartenlink konnte nicht "
+                        "verarbeitet werden. "
+                        "Bitte versuche es erneut."
+                    )
+                )
+                return
+
+        else:
+
+            location_data = {
+                "original_url": None,
+                "google_maps": None,
+                "apple_maps": None,
+                "latitude": None,
+                "longitude": None
+            }
 
         async with self.planer.event_lock:
 
@@ -297,16 +273,9 @@ class AOMLocationEditModal(discord.ui.Modal):
                 self.event_id
             )
 
-            if (
-                event_data is None
-                or interaction.channel_id
-                not in self.planer.channel_ids
-                or interaction.channel_id
-                != event_data["channel_id"]
-                or not can_edit_location(
-                    interaction.user,
-                    event_data
-                )
+            if not self.is_valid_interaction(
+                interaction,
+                event_data
             ):
 
                 await interaction.edit_original_response(
@@ -317,12 +286,16 @@ class AOMLocationEditModal(discord.ui.Modal):
                 )
                 return
 
-            if event_data.get("location_url"):
+            if (
+                (event_data.get("location_url") or "")
+                != self.current_url
+            ):
 
                 await interaction.edit_original_response(
                     content=(
-                        "Es wurde bereits ein "
-                        "Standortlink hinterlegt."
+                        "Der Standortlink wurde inzwischen "
+                        "geändert. Bitte öffne die "
+                        "Standortbearbeitung erneut."
                     )
                 )
                 return
@@ -347,35 +320,6 @@ class AOMLocationEditModal(discord.ui.Modal):
                     page=0
                 )
 
-            except ValueError as error:
-
-                event_data.clear()
-
-                event_data.update(
-                    previous_data
-                )
-
-                logger.warning(
-                    "Standort wegen Layoutlimit abgelehnt | "
-                    "Event: %s | Grund: %s",
-                    self.event_id,
-                    error
-                )
-
-                await interaction.edit_original_response(
-                    content=(
-                        "Der Standortlink konnte nicht "
-                        "hinzugefügt werden.\n\n"
-                        f"{error}\n\n"
-                        "Bitte versuche es mit einem "
-                        "kürzeren Kartenlink oder entferne "
-                        "nicht mehr benötigte Wünsche."
-                    )
-                )
-                return
-
-            try:
-
                 channel = await get_event_channel(
                     self.planer,
                     event_data
@@ -386,7 +330,8 @@ class AOMLocationEditModal(discord.ui.Modal):
                 )
 
                 if (
-                    message.author.id
+                    self.planer.bot.user is None
+                    or message.author.id
                     != self.planer.bot.user.id
                     or self.planer.is_start_message(message)
                 ):
@@ -397,25 +342,24 @@ class AOMLocationEditModal(discord.ui.Modal):
 
             except (
                 discord.HTTPException,
-                ValueError
+                ValueError,
+                TypeError,
+                KeyError
             ):
 
                 event_data.clear()
-
-                event_data.update(
-                    previous_data
-                )
+                event_data.update(previous_data)
 
                 logger.exception(
-                    "Veranstaltungsnachricht konnte "
-                    "nicht geladen werden."
+                    "Standortänderung konnte nicht "
+                    "vorbereitet werden."
                 )
 
                 await interaction.edit_original_response(
                     content=(
                         "Die Veranstaltung konnte nicht "
-                        "geladen werden. Der Standortlink "
-                        "wurde nicht gespeichert."
+                        "aktualisiert werden. "
+                        "Der bisherige Standort bleibt erhalten."
                     )
                 )
                 return
@@ -427,10 +371,7 @@ class AOMLocationEditModal(discord.ui.Modal):
             except AOMStorageError:
 
                 event_data.clear()
-
-                event_data.update(
-                    previous_data
-                )
+                event_data.update(previous_data)
 
                 logger.exception(
                     "Standort konnte nicht gespeichert werden."
@@ -438,7 +379,7 @@ class AOMLocationEditModal(discord.ui.Modal):
 
                 await interaction.edit_original_response(
                     content=(
-                        "Der Standortlink konnte nicht "
+                        "Die Standortänderung konnte nicht "
                         "dauerhaft gespeichert werden."
                     )
                 )
@@ -459,9 +400,11 @@ class AOMLocationEditModal(discord.ui.Modal):
             ):
 
                 event_data.clear()
+                event_data.update(previous_data)
 
-                event_data.update(
-                    previous_data
+                logger.exception(
+                    "Veranstaltungsnachricht konnte "
+                    "nicht aktualisiert werden."
                 )
 
                 try:
@@ -484,11 +427,6 @@ class AOMLocationEditModal(discord.ui.Modal):
                         )
                     )
                     return
-
-                logger.exception(
-                    "Veranstaltungsnachricht konnte "
-                    "nicht aktualisiert werden."
-                )
 
                 await interaction.edit_original_response(
                     content=(
@@ -515,22 +453,22 @@ class AOMLocationEditModal(discord.ui.Modal):
             ):
 
                 logger.exception(
-                    "Standortanfrage konnte nicht "
-                    "vollständig entfernt werden."
+                    "Alte Standortnachricht konnte "
+                    "nicht vollständig entfernt werden."
                 )
 
                 await interaction.edit_original_response(
                     content=(
-                        "Der Standort wurde gespeichert, "
-                        "aber die zusätzliche Standortanfrage "
-                        "konnte nicht vollständig entfernt werden."
+                        "Die Standortänderung wurde gespeichert, "
+                        "aber eine alte Standortnachricht "
+                        "konnte nicht entfernt werden."
                     )
                 )
                 return
 
         logger.info(
-            "Standort nachträglich hinzugefügt | "
-            "Event: %s | Nutzer: %s",
+            "Standort %s | Event: %s | Nutzer: %s",
+            "aktualisiert" if url else "entfernt",
             self.event_id,
             interaction.user.id
         )
@@ -545,106 +483,6 @@ class AOMLocationEditModal(discord.ui.Modal):
                 "Temporäre Standortantwort konnte "
                 "nicht entfernt werden."
             )
-
-
-async def create_location_message(
-    planer,
-    event_data
-):
-
-    if event_data.get("location_url"):
-
-        return
-
-    if not event_data.get("location_pending"):
-
-        return
-
-    channel = await get_event_channel(
-        planer,
-        event_data
-    )
-
-    existing_id = event_data.get(
-        "location_message_id"
-    )
-
-    if existing_id:
-
-        try:
-
-            message = await channel.fetch_message(
-                existing_id
-            )
-
-            if not is_location_message(
-                planer,
-                message,
-                event_data
-            ):
-
-                raise ValueError(
-                    "Ungültige Standortnachricht."
-                )
-
-            await message.edit(
-                embed=create_location_embed(event_data),
-                view=AOMLocationEditView(
-                    planer,
-                    event_data["event_id"]
-                ),
-                allowed_mentions=(
-                    discord.AllowedMentions.none()
-                )
-            )
-
-            return message
-
-        except discord.NotFound:
-
-            event_data.pop(
-                "location_message_id",
-                None
-            )
-
-    message = await channel.send(
-        embed=create_location_embed(event_data),
-        view=AOMLocationEditView(
-            planer,
-            event_data["event_id"]
-        ),
-        allowed_mentions=(
-            discord.AllowedMentions.none()
-        )
-    )
-
-    event_data["location_message_id"] = message.id
-
-    try:
-
-        planer.save_events()
-
-    except AOMStorageError:
-
-        event_data.pop(
-            "location_message_id",
-            None
-        )
-
-        try:
-
-            await message.delete()
-
-        except discord.HTTPException:
-
-            logger.exception(
-                "Nicht gespeicherte Standortnachricht "
-                "konnte nicht entfernt werden."
-            )
-
-        raise
-
-    return message
 
 
 async def delete_location_message(
@@ -700,48 +538,28 @@ async def delete_location_message(
     )
 
 
+async def create_location_message(
+    planer,
+    event_data
+):
+
+    # Kompatibilität mit bisherigen Aufrufen.
+    # Es werden keine neuen Standortnachrichten erstellt.
+
+    await restore_location_message(
+        planer,
+        event_data
+    )
+
+    return None
+
+
 def register_location_views(planer):
 
-    for event_id, event_data in planer.events.items():
+    # Standortbuttons sind jetzt Bestandteil
+    # der persistenten Veranstaltungsansicht.
 
-        if (
-            event_data.get("channel_id")
-            not in planer.channel_ids
-        ):
-
-            continue
-
-        message_id = event_data.get(
-            "location_message_id"
-        )
-
-        if (
-            message_id
-            and event_data.get("location_pending")
-            and not event_data.get("location_url")
-        ):
-
-            try:
-
-                planer.bot.add_view(
-                    AOMLocationEditView(
-                        planer,
-                        event_id
-                    ),
-                    message_id=message_id
-                )
-
-            except (
-                ValueError,
-                TypeError,
-                KeyError
-            ):
-
-                logger.exception(
-                    "Standortbutton konnte nicht "
-                    "registriert werden | Event: %s",
-                    event_id
-                )
+    return
 
 
 async def restore_location_message(
@@ -749,18 +567,26 @@ async def restore_location_message(
     event_data
 ):
 
-    if event_data.get("location_url"):
+    had_message = bool(
+        event_data.get("location_message_id")
+    )
 
-        await delete_location_message(
-            planer,
-            event_data
-        )
+    was_pending = bool(
+        event_data.get("location_pending")
+    )
 
-        return
+    await delete_location_message(
+        planer,
+        event_data
+    )
 
-    if event_data.get("location_pending"):
+    event_data["location_pending"] = False
 
-        await create_location_message(
-            planer,
-            event_data
+    if had_message or was_pending:
+
+        planer.save_events()
+
+        logger.info(
+            "Alte Standortverwaltung entfernt | Event: %s",
+            event_data["event_id"]
         )

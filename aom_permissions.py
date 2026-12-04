@@ -1,4 +1,5 @@
 
+
 import discord
 
 
@@ -137,70 +138,79 @@ def can_create_event(member, role_id):
 # ZUGRIFF AUF EINE VERANSTALTUNG
 # ============================================================
 
-def can_access_event(member, event_data):
+def get_permission_channel(member, event_data, channel=None):
+    """Nur den eindeutig zugeordneten Veranstaltungs-TC verwenden."""
+    if channel is None:
+        channel = member.guild.get_channel(event_data.get("chat_channel_id"))
 
-    # Kompatibilität mit alten Veranstaltungen.
-
-    if "audience_role_id" not in event_data:
-
-        return True
+    if not isinstance(channel, discord.TextChannel):
+        return None
 
     if (
-        not isinstance(member, discord.Member)
-        or member.bot
+        channel.id != event_data.get("chat_channel_id")
+        or channel.id in LEGACY_CHANNEL_IDS
+        or channel.guild.id != event_data.get("guild_id")
+        or channel.category_id != EVENT_CATEGORY_ID
+        or channel.topic != f'AOM | Event-ID: {event_data.get("event_id")}'
     ):
+        return None
 
+    return channel
+
+
+def can_access_event(member, event_data):
+    # Kompatibilität mit alten Veranstaltungen.
+    if "audience_role_id" not in event_data:
+        return True
+
+    if not isinstance(member, discord.Member) or member.bot:
         return False
 
     if member.guild.id != event_data.get("guild_id"):
-
         return False
 
     role_id = event_data.get("audience_role_id")
-
     if role_id not in AUDIENCE_ROLES:
-
         return False
 
-    # Spieß besitzt gruppenübergreifenden Zugriff
-    # auf sämtliche AOM-Veranstaltungen.
+    if is_admin(member):
+        return True
 
-    return (
-        is_admin(member)
-        or is_spiess(member)
-        or has_role(member, role_id)
-    )
+    channel = get_permission_channel(member, event_data)
+    if channel is None:
+        # Individuelle Freigaben niemals ohne Kanalprüfung annehmen.
+        return False
+
+    return can_join_planning_thread(member, event_data, channel)
 
 
 # ============================================================
 # AUTOMATISCHE AUFNAHME IN PLANUNGSTHREADS
 # ============================================================
 
-def can_join_planning_thread(member, event_data):
-
-    if (
-        not isinstance(member, discord.Member)
-        or member.bot
-    ):
-
+def can_join_planning_thread(member, event_data, channel=None):
+    if not isinstance(member, discord.Member) or member.bot:
         return False
 
     if member.guild.id != event_data.get("guild_id"):
-
         return False
 
     role_id = event_data.get("audience_role_id")
-
     if role_id not in AUDIENCE_ROLES:
-
         return False
 
-    # Alle Mitglieder der ausgewählten AOM-Gruppe
-    # sowie sämtliche Spieß-Mitglieder aufnehmen.
+    channel = get_permission_channel(member, event_data, channel)
+    if channel is None:
+        return False
+
+    # Admin-Rechte allein führen nicht zu automatischen Einladungen.
+    # Neben Gruppenmitgliedern und Spieß sind gezielt freigegebene
+    # Einzelmitglieder berechtigt (Kanal ansehen = Erlauben).
+    individually_allowed = channel.overwrites_for(member).view_channel is True
 
     return (
-        is_spiess(member)
-        or has_role(member, role_id)
+        (is_spiess(member) or has_role(member, role_id) or individually_allowed)
+        and channel.permissions_for(member).view_channel
     )
 
 

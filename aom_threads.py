@@ -1,15 +1,27 @@
 
 import logging
+import re
 
 import discord
 
 from aom_storage import AOMStorageError
 
+from aom_permissions import (
+    AUDIENCE_ROLES,
+    EVENT_CATEGORY_ID,
+    LEGACY_CHANNEL_IDS,
+    has_role
+)
+
 
 logger = logging.getLogger(__name__)
 
+
 THREAD_AUTO_ARCHIVE_DURATION = 10080
+
 MAX_THREAD_NAME_LENGTH = 100
+
+PLANNING_THREAD_NAME = "📋 Planungsübersicht"
 
 THREAD_REFERENCE_TEXT = (
     "Hier ist Platz für gemeinsame Absprachen, "
@@ -20,10 +32,51 @@ THREAD_REFERENCE_BUTTON = "Zurück zur Übersicht"
 
 
 # ============================================================
-# THREADNAME UND VERLINKUNGEN
+# VERANSTALTUNGSSTRUKTUR ERMITTELN
 # ============================================================
 
+def is_managed_event(event_data):
+
+    return "audience_role_id" in event_data
+
+
+def get_channel_marker(event_data):
+
+    return f'AOM | Event-ID: {event_data["event_id"]}'
+
+
+def get_chat_name(event_data):
+
+    name = str(
+        event_data.get("name") or "Veranstaltung"
+    ).strip().lower()
+
+    name = re.sub(
+        r"\s+",
+        "-",
+        name
+    )
+
+    name = re.sub(
+        r"[^\w-]",
+        "-",
+        name
+    )
+
+    name = re.sub(
+        r"-+",
+        "-",
+        name
+    ).strip("-_")
+
+    return (name or "veranstaltung")[:100]
+
+
 def get_thread_name(event_data):
+
+    if is_managed_event(event_data):
+
+        return PLANNING_THREAD_NAME
 
     name = str(
         event_data.get("name") or "Veranstaltung"
@@ -33,6 +86,10 @@ def get_thread_name(event_data):
         name or "Veranstaltung"
     )[:MAX_THREAD_NAME_LENGTH]
 
+
+# ============================================================
+# VERLINKUNGEN
+# ============================================================
 
 def get_event_url(guild_id, event_data):
 
@@ -47,6 +104,33 @@ def get_event_url(guild_id, event_data):
 def get_thread_url(event_data):
 
     guild_id = event_data.get("guild_id")
+
+    if is_managed_event(event_data):
+
+        channel_id = event_data.get(
+            "chat_channel_id"
+        )
+
+    else:
+
+        channel_id = event_data.get(
+            "thread_id"
+        )
+
+    if not guild_id or not channel_id:
+
+        return None
+
+    return (
+        f"https://discord.com/channels/"
+        f"{guild_id}/{channel_id}"
+    )
+
+
+def get_planning_thread_url(event_data):
+
+    guild_id = event_data.get("guild_id")
+
     thread_id = event_data.get("thread_id")
 
     if not guild_id or not thread_id:
@@ -60,28 +144,412 @@ def get_thread_url(event_data):
 
 
 # ============================================================
-# VERANSTALTUNGSKANAL ABRUFEN
+# DISCORD-KANAL ABRUFEN
+# ============================================================
+
+async def fetch_channel(planer, channel_id):
+
+    if not channel_id:
+
+        return None
+
+    try:
+
+        return await planer.bot.fetch_channel(
+            int(channel_id)
+        )
+
+    except discord.NotFound:
+
+        return None
+
+
+# ============================================================
+# VERANSTALTUNGSKATEGORIE ABRUFEN
+# ============================================================
+
+async def get_event_category(planer, guild):
+
+    category = await fetch_channel(
+        planer,
+        EVENT_CATEGORY_ID
+    )
+
+    if not isinstance(
+        category,
+        discord.CategoryChannel
+    ):
+
+        raise ValueError(
+            "Die AOM-Veranstaltungskategorie "
+            "konnte nicht gefunden werden."
+        )
+
+    if category.guild.id != guild.id:
+
+        raise ValueError(
+            "Die Veranstaltungskategorie befindet "
+            "sich auf einem anderen Discord-Server."
+        )
+
+    return category
+
+
+# ============================================================
+# INDIVIDUELLE KANALBERECHTIGUNGEN
+# ============================================================
+
+def build_event_overwrites(guild, role_id):
+
+    if role_id not in AUDIENCE_ROLES:
+
+        raise ValueError(
+            "Ungültiger AOM-Personenkreis."
+        )
+
+    audience_role = guild.get_role(
+        role_id
+    )
+
+    if audience_role is None:
+
+        raise ValueError(
+            "Die ausgewählte AOM-Rolle "
+            "existiert nicht mehr."
+        )
+
+    bot_member = guild.me
+
+    if bot_member is None:
+
+        raise ValueError(
+            "Der AOM Planer konnte auf dem "
+            "Discord-Server nicht gefunden werden."
+        )
+
+    overwrites = {
+
+        # Standardmäßig darf niemand den
+        # Veranstaltungskanal sehen.
+
+        guild.default_role: discord.PermissionOverwrite(
+            view_channel=False,
+            send_messages=False,
+            send_messages_in_threads=False,
+            create_public_threads=False,
+            create_private_threads=False,
+            manage_threads=False,
+            manage_channels=False,
+            manage_roles=False,
+            manage_webhooks=False
+        ),
+
+        # Ausschließlich der ausgewählte Personenkreis
+        # erhält Zugriff auf die Veranstaltung.
+
+        audience_role: discord.PermissionOverwrite(
+            view_channel=True,
+            read_message_history=True,
+            send_messages=True,
+            send_messages_in_threads=False,
+            create_public_threads=False,
+            create_private_threads=False,
+            manage_threads=False,
+            manage_channels=False,
+            manage_roles=False,
+            manage_webhooks=False,
+            attach_files=True,
+            embed_links=True,
+            add_reactions=True,
+            use_application_commands=True
+        ),
+
+        # Der Bot erhält die notwendigen Rechte
+        # für Kanal- und Threadverwaltung.
+
+        bot_member: discord.PermissionOverwrite(
+            view_channel=True,
+            read_message_history=True,
+            send_messages=True,
+            send_messages_in_threads=True,
+            create_public_threads=True,
+            manage_threads=True,
+            manage_channels=True,
+            manage_roles=True,
+            manage_messages=True,
+            embed_links=True,
+            attach_files=True
+        )
+    }
+
+    return overwrites
+
+
+# ============================================================
+# VERANSTALTUNGS-TC VALIDIEREN
+# ============================================================
+
+def validate_event_chat(channel, event_data):
+
+    if not isinstance(
+        channel,
+        discord.TextChannel
+    ):
+
+        raise ValueError(
+            "Der Veranstaltungskanal ist kein Textchannel."
+        )
+
+    if channel.id in LEGACY_CHANNEL_IDS:
+
+        raise ValueError(
+            "Ein permanenter Planungskanal darf "
+            "nicht als Veranstaltungskanal verwendet werden."
+        )
+
+    if channel.category_id != EVENT_CATEGORY_ID:
+
+        raise ValueError(
+            "Der Veranstaltungskanal befindet sich "
+            "nicht in der AOM-Kategorie."
+        )
+
+    if channel.guild.id != event_data.get("guild_id"):
+
+        raise ValueError(
+            "Der Veranstaltungskanal gehört "
+            "zu einem anderen Discord-Server."
+        )
+
+    expected_id = event_data.get(
+        "chat_channel_id"
+    )
+
+    if expected_id and channel.id != expected_id:
+
+        raise ValueError(
+            "Ungültige Veranstaltungskanal-ID."
+        )
+
+    if channel.topic != get_channel_marker(event_data):
+
+        raise ValueError(
+            "Der Veranstaltungskanal konnte "
+            "nicht eindeutig zugeordnet werden."
+        )
+
+    return channel
+
+
+# ============================================================
+# VERANSTALTUNGS-TC ABRUFEN
+# ============================================================
+
+async def get_event_chat(planer, event_data):
+
+    if not is_managed_event(event_data):
+
+        return await get_thread_channel(
+            planer,
+            event_data
+        )
+
+    channel_id = event_data.get(
+        "chat_channel_id"
+    )
+
+    if channel_id:
+
+        channel = await fetch_channel(
+            planer,
+            channel_id
+        )
+
+        if channel is None:
+
+            return None
+
+        return validate_event_chat(
+            channel,
+            event_data
+        )
+
+    # Falls der Bot während der Kanalerstellung
+    # abgestürzt ist, kann der Kanal anhand seiner
+    # eindeutigen Event-ID wiedergefunden werden.
+
+    guild = planer.bot.get_guild(
+        event_data.get("guild_id")
+    )
+
+    if guild is None:
+
+        raise ValueError(
+            "Der Discord-Server ist nicht verfügbar."
+        )
+
+    channels = await guild.fetch_channels()
+
+    matches = [
+        channel
+        for channel in channels
+        if (
+            isinstance(channel, discord.TextChannel)
+            and channel.category_id == EVENT_CATEGORY_ID
+            and channel.topic == get_channel_marker(event_data)
+        )
+    ]
+
+    if len(matches) > 1:
+
+        raise ValueError(
+            "Mehrere Textchannels wurden derselben "
+            "Veranstaltung zugeordnet."
+        )
+
+    if not matches:
+
+        return None
+
+    return validate_event_chat(
+        matches[0],
+        event_data
+    )
+
+
+# ============================================================
+# VERANSTALTUNGS-TC ERSTELLEN
+# ============================================================
+
+async def ensure_event_chat(
+    planer,
+    guild,
+    event_data
+):
+
+    if not is_managed_event(event_data):
+
+        raise ValueError(
+            "Diese Veranstaltung verwendet "
+            "noch die alte Kanalstruktur."
+        )
+
+    if guild.id != event_data.get("guild_id"):
+
+        raise ValueError(
+            "Ungültiger Discord-Server."
+        )
+
+    category = await get_event_category(
+        planer,
+        guild
+    )
+
+    overwrites = build_event_overwrites(
+        guild,
+        event_data["audience_role_id"]
+    )
+
+    channel = await get_event_chat(
+        planer,
+        event_data
+    )
+
+    if channel is None:
+
+        channel = await guild.create_text_channel(
+            name=get_chat_name(event_data),
+            category=category,
+            topic=get_channel_marker(event_data),
+            overwrites=overwrites,
+            reason=(
+                "Neuer AOM-Veranstaltungskanal"
+            )
+        )
+
+        event_data["chat_channel_id"] = channel.id
+
+        planer.save_events()
+
+    else:
+
+        event_data["chat_channel_id"] = channel.id
+
+        planer.save_events()
+
+        # Bei einer unterbrochenen Erstellung
+        # die vorgesehenen Berechtigungen sicherstellen.
+
+        if channel.overwrites != overwrites:
+
+            channel = await channel.edit(
+                overwrites=overwrites,
+                reason=(
+                    "AOM-Veranstaltungsberechtigungen "
+                    "wiederherstellen"
+                )
+            )
+
+    validate_event_chat(
+        channel,
+        event_data
+    )
+
+    logger.info(
+        "Veranstaltungs-TC verfügbar | "
+        "Event: %s | Kanal: %s | Rolle: %s",
+        event_data["event_id"],
+        channel.id,
+        event_data["audience_role_id"]
+    )
+
+    return channel
+
+
+# ============================================================
+# ÜBERGEORDNETEN THREAD-KANAL ABRUFEN
 # ============================================================
 
 async def get_thread_channel(planer, event_data):
 
-    channel_id = event_data["channel_id"]
+    if is_managed_event(event_data):
 
-    if channel_id not in planer.channel_ids:
-
-        raise ValueError(
-            "Veranstaltungskanal nicht freigegeben."
+        channel = await get_event_chat(
+            planer,
+            event_data
         )
 
-    channel = planer.bot.get_channel(channel_id)
+        if channel is None:
+
+            raise ValueError(
+                "Der Veranstaltungskanal existiert nicht mehr."
+            )
+
+        return channel
+
+    channel_id = event_data["channel_id"]
+
+    if channel_id not in LEGACY_CHANNEL_IDS:
+
+        raise ValueError(
+            "Alter Veranstaltungskanal nicht freigegeben."
+        )
+
+    channel = await fetch_channel(
+        planer,
+        channel_id
+    )
 
     if channel is None:
 
-        channel = await planer.bot.fetch_channel(
-            channel_id
+        raise ValueError(
+            "Der Veranstaltungskanal existiert nicht mehr."
         )
 
-    if not isinstance(channel, discord.TextChannel):
+    if not isinstance(
+        channel,
+        discord.TextChannel
+    ):
 
         raise ValueError(
             "Ungültiger Veranstaltungskanal."
@@ -102,7 +570,7 @@ async def get_thread_channel(planer, event_data):
 
 
 # ============================================================
-# THREADZUORDNUNG ÜBERPRÜFEN
+# THREAD VALIDIEREN
 # ============================================================
 
 def validate_event_thread(
@@ -120,10 +588,20 @@ def validate_event_thread(
     if thread.type != discord.ChannelType.public_thread:
 
         raise ValueError(
-            "Der zugeordnete Thread ist nicht öffentlich."
+            "Ungültiger Thread-Typ."
         )
 
-    if thread.parent_id != event_data["channel_id"]:
+    if is_managed_event(event_data):
+
+        expected_parent = event_data.get(
+            "chat_channel_id"
+        )
+
+    else:
+
+        expected_parent = event_data["channel_id"]
+
+    if thread.parent_id != expected_parent:
 
         raise ValueError(
             "Der Thread befindet sich nicht im "
@@ -138,11 +616,12 @@ def validate_event_thread(
     ):
 
         raise ValueError(
-            "Der Thread gehört nicht zum "
-            "zugehörigen Discord-Server."
+            "Der Thread gehört zu einem anderen Server."
         )
 
-    expected_thread_id = event_data.get("thread_id")
+    expected_thread_id = event_data.get(
+        "thread_id"
+    )
 
     if (
         expected_thread_id is not None
@@ -174,40 +653,54 @@ async def get_event_thread(
     event_data
 ):
 
-    if event_data["channel_id"] not in planer.channel_ids:
-
-        raise ValueError(
-            "Veranstaltungskanal nicht freigegeben."
-        )
-
     if planer.bot.user is None:
 
         raise ValueError(
             "Der AOM Planer ist noch nicht angemeldet."
         )
 
-    thread_id = (
-        event_data.get("thread_id")
-        or event_data.get("message_id")
-    )
+    if is_managed_event(event_data):
+
+        thread_id = event_data.get("thread_id")
+
+        if not thread_id:
+
+            return None
+
+        channel = await get_event_chat(
+            planer,
+            event_data
+        )
+
+        if channel is None:
+
+            return None
+
+    else:
+
+        if event_data["channel_id"] not in LEGACY_CHANNEL_IDS:
+
+            raise ValueError(
+                "Alter Veranstaltungskanal nicht freigegeben."
+            )
+
+        thread_id = (
+            event_data.get("thread_id")
+            or event_data.get("message_id")
+        )
 
     if not thread_id:
 
         return None
 
-    thread = planer.bot.get_channel(thread_id)
+    thread = await fetch_channel(
+        planer,
+        thread_id
+    )
 
     if thread is None:
 
-        try:
-
-            thread = await planer.bot.fetch_channel(
-                thread_id
-            )
-
-        except discord.NotFound:
-
-            return None
+        return None
 
     return validate_event_thread(
         thread,
@@ -217,7 +710,7 @@ async def get_event_thread(
 
 
 # ============================================================
-# BERECHTIGTE MITGLIEDER AUTOMATISCH HINZUFÜGEN
+# MITGLIEDER DES PERSONENKREISES HINZUFÜGEN
 # ============================================================
 
 async def add_eligible_thread_members(
@@ -234,77 +727,442 @@ async def add_eligible_thread_members(
     )
 
     added_count = 0
+
     skipped_count = 0
-    failed_count = 0
 
-    try:
+    failed_members = []
 
-        async for member in channel.guild.fetch_members(
-            limit=None
-        ):
-
-            # Andere Bots werden nicht hinzugefügt.
-
-            if member.bot:
-
-                skipped_count += 1
-                continue
-
-            # Nur Mitglieder mit Zugriff auf den
-            # jeweiligen Planungskanal hinzufügen.
-
-            permissions = channel.permissions_for(
-                member
-            )
-
-            if not permissions.view_channel:
-
-                skipped_count += 1
-                continue
-
-            try:
-
-                await thread.add_user(member)
-
-                added_count += 1
-
-            except discord.HTTPException:
-
-                failed_count += 1
-
-                logger.warning(
-                    "Mitglied konnte nicht zum "
-                    "Veranstaltungsthread hinzugefügt "
-                    "werden | Mitglied: %s | Thread: %s",
-                    member.id,
-                    thread.id,
-                    exc_info=True
-                )
-
-    except (
-        discord.HTTPException,
-        discord.ClientException
+    async for member in channel.guild.fetch_members(
+        limit=None
     ):
 
-        logger.exception(
-            "Servermitglieder konnten nicht vollständig "
-            "abgerufen werden | Thread: %s",
-            thread.id
-        )
+        if member.bot:
+
+            skipped_count += 1
+
+            continue
+
+        if is_managed_event(event_data):
+
+            # Ausschließlich Mitglieder der
+            # ausgewählten AOM-Rolle hinzufügen.
+
+            if not has_role(
+                member,
+                event_data["audience_role_id"]
+            ):
+
+                skipped_count += 1
+
+                continue
+
+        if not channel.permissions_for(
+            member
+        ).view_channel:
+
+            skipped_count += 1
+
+            continue
+
+        try:
+
+            await thread.add_user(member)
+
+            added_count += 1
+
+        except discord.HTTPException:
+
+            failed_members.append(
+                member.id
+            )
+
+            logger.warning(
+                "Mitglied konnte nicht zum Thread "
+                "hinzugefügt werden | Mitglied: %s | "
+                "Thread: %s",
+                member.id,
+                thread.id,
+                exc_info=True
+            )
 
     logger.info(
-        "Automatische Threadaufnahme abgeschlossen | "
+        "Threadaufnahme abgeschlossen | "
         "Thread: %s | Hinzugefügt: %s | "
         "Übersprungen: %s | Fehler: %s",
         thread.id,
         added_count,
         skipped_count,
-        failed_count
+        len(failed_members)
+    )
+
+    return failed_members
+
+
+# ============================================================
+# NEUEN PLANUNGSTHREAD WIEDERFINDEN
+# ============================================================
+
+async def find_planning_thread(
+    planer,
+    channel,
+    event_data
+):
+
+    candidates = {}
+
+    active_threads = await channel.guild.active_threads()
+
+    for thread in active_threads:
+
+        if (
+            thread.parent_id == channel.id
+            and thread.type == discord.ChannelType.public_thread
+            and thread.owner_id == planer.bot.user.id
+            and thread.name == PLANNING_THREAD_NAME
+        ):
+
+            candidates[thread.id] = thread
+
+    async for thread in channel.archived_threads(
+        private=False,
+        limit=None
+    ):
+
+        if (
+            thread.parent_id == channel.id
+            and thread.type == discord.ChannelType.public_thread
+            and thread.owner_id == planer.bot.user.id
+            and thread.name == PLANNING_THREAD_NAME
+        ):
+
+            candidates[thread.id] = thread
+
+    if len(candidates) > 1:
+
+        raise ValueError(
+            "Mehrere Planungsthreads wurden "
+            "derselben Veranstaltung zugeordnet."
+        )
+
+    if not candidates:
+
+        return None
+
+    thread = next(
+        iter(candidates.values())
+    )
+
+    return validate_event_thread(
+        thread,
+        event_data,
+        bot_user_id=planer.bot.user.id
     )
 
 
 # ============================================================
-# BUTTON ZUR VERANSTALTUNGSÜBERSICHT
+# PLANUNGSTHREAD ERSTELLEN
+# ============================================================
+
+async def ensure_planning_thread(
+    planer,
+    channel,
+    event_data
+):
+
+    validate_event_chat(
+        channel,
+        event_data
+    )
+
+    thread = await get_event_thread(
+        planer,
+        event_data
+    )
+
+    if thread is None:
+
+        event_data["thread_id"] = None
+
+        thread = await find_planning_thread(
+            planer,
+            channel,
+            event_data
+        )
+
+    if thread is None:
+
+        thread = await channel.create_thread(
+            name=PLANNING_THREAD_NAME,
+            type=discord.ChannelType.public_thread,
+            auto_archive_duration=(
+                THREAD_AUTO_ARCHIVE_DURATION
+            ),
+            reason=(
+                "Planungsübersicht für "
+                "AOM-Veranstaltung"
+            )
+        )
+
+        event_data["thread_members_initialized"] = False
+
+    validate_event_thread(
+        thread,
+        event_data,
+        bot_user_id=planer.bot.user.id
+    )
+
+    event_data["thread_id"] = thread.id
+
+    # channel_id bezeichnet künftig den Kanal,
+    # in dem die Abstimmungsübersicht liegt.
+    #
+    # Bei neuen Veranstaltungen ist das der
+    # Planungsthread und nicht der Chat-TC.
+
+    event_data["channel_id"] = thread.id
+
+    planer.save_events()
+
+    if thread.archived:
+
+        thread = await thread.edit(
+            archived=False,
+            reason=(
+                "AOM-Planungsthread aktivieren"
+            )
+        )
+
+    # Alle Mitglieder werden vor Veröffentlichung
+    # der eigentlichen Abstimmungsübersicht aufgenommen.
+
+    if not event_data.get(
+        "thread_members_initialized",
+        False
+    ):
+
+        failed_members = await add_eligible_thread_members(
+            planer,
+            channel,
+            thread,
+            event_data
+        )
+
+        event_data["thread_member_failures"] = (
+            failed_members
+        )
+
+        event_data["thread_members_initialized"] = (
+            not failed_members
+        )
+
+        planer.save_events()
+
+        if failed_members:
+
+            raise ValueError(
+                f"{len(failed_members)} Mitglieder "
+                "konnten nicht zum Planungsthread "
+                "hinzugefügt werden."
+            )
+
+    logger.info(
+        "Planungsthread vorbereitet | "
+        "Event: %s | Thread: %s",
+        event_data["event_id"],
+        thread.id
+    )
+
+    return thread
+
+
+# ============================================================
+# KOMPLETTE VERANSTALTUNGSSTRUKTUR VORBEREITEN
+# ============================================================
+
+async def prepare_event_space(
+    planer,
+    guild,
+    event_data
+):
+
+    if planer.bot.user is None:
+
+        raise ValueError(
+            "Der AOM Planer ist noch nicht angemeldet."
+        )
+
+    event_id = event_data["event_id"]
+
+    if planer.events.get(event_id) is not event_data:
+
+        raise ValueError(
+            "Die Veranstaltung muss vor der "
+            "Kanalerstellung gespeichert werden."
+        )
+
+    if event_data.get("status") != "creating":
+
+        raise ValueError(
+            "Die Veranstaltung befindet sich nicht "
+            "im Erstellungsprozess."
+        )
+
+    if event_data.get("message_id"):
+
+        raise ValueError(
+            "Die Veranstaltungsübersicht existiert bereits."
+        )
+
+    channel = await ensure_event_chat(
+        planer,
+        guild,
+        event_data
+    )
+
+    thread = await ensure_planning_thread(
+        planer,
+        channel,
+        event_data
+    )
+
+    return channel, thread
+
+
+# ============================================================
+# VERANSTALTUNGS-TC UMBENENNEN
+# ============================================================
+
+async def rename_event_chat(
+    planer,
+    event_data
+):
+
+    if not is_managed_event(event_data):
+
+        return False
+
+    channel = await get_event_chat(
+        planer,
+        event_data
+    )
+
+    if channel is None:
+
+        return False
+
+    new_name = get_chat_name(
+        event_data
+    )
+
+    if channel.name != new_name:
+
+        await channel.edit(
+            name=new_name,
+            reason=(
+                "AOM-Veranstaltungsname geändert"
+            )
+        )
+
+    # Der Planungsthread behält seinen festen Namen.
+
+    return True
+
+
+# ============================================================
+# PLANUNGSTHREAD AKTIVIEREN
+# ============================================================
+
+async def activate_planning_thread(
+    planer,
+    event_data
+):
+
+    if not is_managed_event(event_data):
+
+        return None
+
+    thread = await get_event_thread(
+        planer,
+        event_data
+    )
+
+    if thread is None:
+
+        return None
+
+    if thread.archived:
+
+        thread = await thread.edit(
+            archived=False,
+            reason=(
+                "Aktive AOM-Veranstaltung"
+            )
+        )
+
+    return thread
+
+
+# ============================================================
+# KOMPLETTE VERANSTALTUNGSSTRUKTUR LÖSCHEN
+# ============================================================
+
+async def delete_event_space(
+    planer,
+    event_data
+):
+
+    if not is_managed_event(event_data):
+
+        raise ValueError(
+            "Alte Planungskanäle dürfen nicht "
+            "vollständig gelöscht werden."
+        )
+
+    channel = await get_event_chat(
+        planer,
+        event_data
+    )
+
+    if channel is None:
+
+        return True
+
+    validate_event_chat(
+        channel,
+        event_data
+    )
+
+    try:
+
+        # Discord entfernt beim Löschen des TCs
+        # auch die zugehörigen Threads.
+
+        await channel.delete(
+            reason=(
+                "AOM-Veranstaltung beendet "
+                "oder gelöscht"
+            )
+        )
+
+    except discord.NotFound:
+
+        pass
+
+    logger.info(
+        "Veranstaltungsstruktur gelöscht | "
+        "Event: %s | Kanal: %s",
+        event_data["event_id"],
+        channel.id
+    )
+
+    # IDs bleiben bis zur erfolgreichen Entfernung
+    # des JSON-Datensatzes erhalten.
+
+    return True
+
+
+# ============================================================
+# KOMPATIBILITÄT MIT ALTEN VERANSTALTUNGEN
 # ============================================================
 
 def create_thread_reference_view(
@@ -330,10 +1188,6 @@ def create_thread_reference_view(
     return view
 
 
-# ============================================================
-# VORHANDENE VERLINKUNGSNACHRICHT ERKENNEN
-# ============================================================
-
 def is_thread_reference_message(
     planer,
     message,
@@ -358,8 +1212,7 @@ def is_thread_reference_message(
     )
 
     return any(
-        getattr(component, "url", None)
-        == expected_url
+        getattr(component, "url", None) == expected_url
         for row in message.components
         for component in getattr(
             row,
@@ -416,7 +1269,7 @@ async def find_thread_reference_message(
 
 
 # ============================================================
-# VERLINKUNGSNACHRICHT ERSTELLEN UND ANPINNEN
+# ALTE VERLINKUNGSNACHRICHT WIEDERHERSTELLEN
 # ============================================================
 
 async def ensure_thread_reference(
@@ -424,6 +1277,10 @@ async def ensure_thread_reference(
     thread,
     event_data
 ):
+
+    if is_managed_event(event_data):
+
+        return None
 
     validate_event_thread(
         thread,
@@ -468,6 +1325,7 @@ async def ensure_thread_reference(
     )
 
     was_archived = thread.archived
+
     reopened = False
 
     try:
@@ -477,7 +1335,7 @@ async def ensure_thread_reference(
             thread = await thread.edit(
                 archived=False,
                 reason=(
-                    "AOM-Verlinkung wiederherstellen"
+                    "Alte AOM-Verlinkung wiederherstellen"
                 )
             )
 
@@ -488,6 +1346,7 @@ async def ensure_thread_reference(
             message = await thread.send(
                 content=THREAD_REFERENCE_TEXT,
                 view=view,
+                silent=True,
                 allowed_mentions=(
                     discord.AllowedMentions.none()
                 )
@@ -513,7 +1372,7 @@ async def ensure_thread_reference(
 
             await message.pin(
                 reason=(
-                    "Verlinkung zur "
+                    "Verlinkung zur alten "
                     "AOM-Veranstaltungsübersicht"
                 )
             )
@@ -545,7 +1404,7 @@ async def ensure_thread_reference(
 
 
 # ============================================================
-# NICHT GESPEICHERTEN THREAD WIEDERFINDEN
+# ALTEN NICHT GESPEICHERTEN THREAD WIEDERFINDEN
 # ============================================================
 
 async def find_unregistered_event_thread(
@@ -554,7 +1413,9 @@ async def find_unregistered_event_thread(
     event_data
 ):
 
-    expected_name = get_thread_name(event_data)
+    expected_name = get_thread_name(
+        event_data
+    )
 
     candidates = {}
 
@@ -564,8 +1425,7 @@ async def find_unregistered_event_thread(
 
         if (
             thread.parent_id == channel.id
-            and thread.type
-            == discord.ChannelType.public_thread
+            and thread.type == discord.ChannelType.public_thread
             and thread.owner_id == planer.bot.user.id
             and thread.name == expected_name
         ):
@@ -578,8 +1438,8 @@ async def find_unregistered_event_thread(
     ):
 
         if (
-            thread.type
-            == discord.ChannelType.public_thread
+            thread.parent_id == channel.id
+            and thread.type == discord.ChannelType.public_thread
             and thread.owner_id == planer.bot.user.id
             and thread.name == expected_name
         ):
@@ -625,7 +1485,7 @@ async def find_unregistered_event_thread(
 
 
 # ============================================================
-# EIGENSTÄNDIGEN ÖFFENTLICHEN THREAD ERSTELLEN
+# BESTEHENDE VERANSTALTUNGSTHREADS
 # ============================================================
 
 async def ensure_event_thread(
@@ -633,6 +1493,16 @@ async def ensure_event_thread(
     event_data,
     message=None
 ):
+
+    # Neue Veranstaltungen benötigen keine alte
+    # Verlinkungsnachricht und keinen Chat-Thread.
+
+    if is_managed_event(event_data):
+
+        return await activate_planning_thread(
+            planer,
+            event_data
+        )
 
     channel = await get_thread_channel(
         planer,
@@ -681,16 +1551,13 @@ async def ensure_event_thread(
     if thread is None:
 
         thread = await channel.create_thread(
-            name=get_thread_name(
-                event_data
-            ),
+            name=get_thread_name(event_data),
             type=discord.ChannelType.public_thread,
             auto_archive_duration=(
                 THREAD_AUTO_ARCHIVE_DURATION
             ),
             reason=(
-                "Öffentlicher Chat für "
-                "AOM-Veranstaltung"
+                "Alter AOM-Veranstaltungschat"
             )
         )
 
@@ -703,25 +1570,16 @@ async def ensure_event_thread(
     )
 
     event_data["guild_id"] = channel.guild.id
+
     event_data["thread_id"] = thread.id
 
-    # Threadzuordnung dauerhaft speichern.
-
     planer.save_events()
-
-    # Verlinkungsnachricht erstellen und anpinnen.
 
     await ensure_thread_reference(
         planer,
         thread,
         event_data
     )
-
-    # Mitglieder ausschließlich bei der Erstellung
-    # eines neuen Threads automatisch hinzufügen.
-    #
-    # Bereits bestehende Threads werden bei einem
-    # Neustart nicht erneut mit Mitgliedern befüllt.
 
     if newly_created:
 
@@ -734,18 +1592,11 @@ async def ensure_event_thread(
 
     planer.save_events()
 
-    logger.info(
-        "Öffentlicher Veranstaltungsthread verfügbar | "
-        "Event: %s | Thread: %s",
-        event_data["event_id"],
-        thread.id
-    )
-
     return thread
 
 
 # ============================================================
-# VERANSTALTUNGSTHREAD WIEDERHERSTELLEN
+# THREAD NACH BOT-NEUSTART WIEDERHERSTELLEN
 # ============================================================
 
 async def restore_event_thread(
@@ -764,6 +1615,7 @@ async def restore_event_thread(
 
     except (
         discord.HTTPException,
+        discord.ClientException,
         AOMStorageError,
         ValueError,
         TypeError,
@@ -780,13 +1632,20 @@ async def restore_event_thread(
 
 
 # ============================================================
-# VERANSTALTUNGSTHREAD ENDGÜLTIG LÖSCHEN
+# VERANSTALTUNGSTHREAD LÖSCHEN
 # ============================================================
 
 async def delete_event_thread(
     planer,
     event_data
 ):
+
+    if is_managed_event(event_data):
+
+        return await delete_event_space(
+            planer,
+            event_data
+        )
 
     thread = await get_event_thread(
         planer,
@@ -820,8 +1679,7 @@ async def delete_event_thread(
 
             await thread.delete(
                 reason=(
-                    "Zugehörige AOM-Veranstaltung "
-                    "wurde gelöscht"
+                    "Alte AOM-Veranstaltung gelöscht"
                 )
             )
 
@@ -832,7 +1690,7 @@ async def delete_event_thread(
         logger.info(
             "Veranstaltungsthread gelöscht | "
             "Event: %s | Thread: %s",
-            event_data.get("event_id"),
+            event_data["event_id"],
             thread.id
         )
 
@@ -845,3 +1703,5 @@ async def delete_event_thread(
         "thread_reference_message_id",
         None
     )
+
+    return True

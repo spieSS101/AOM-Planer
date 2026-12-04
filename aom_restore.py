@@ -24,13 +24,13 @@ from aom_threads import (
 
 from aom_permissions import (
     LEGACY_CHANNEL_IDS,
-    AUDIENCE_ROLES
+    AUDIENCE_ROLES,
+    SPIESS_ROLE_ID,
+    is_spiess
 )
 
 from aom_forms import close_location_prompt
-
 from aom_storage import AOMStorageError
-
 from aom_delete_requests import expire_delete_request
 
 
@@ -41,89 +41,47 @@ logger = logging.getLogger(__name__)
 # GESPEICHERTE VERANSTALTUNG VALIDIEREN
 # ============================================================
 
-def validate_stored_event(
-    planer,
-    event_id,
-    event_data
-):
+def validate_stored_event(planer, event_id, event_data):
 
     if event_data.get("event_id") != event_id:
-
-        raise ValueError(
-            "Ungültige gespeicherte Event-ID."
-        )
+        raise ValueError("Ungültige gespeicherte Event-ID.")
 
     if is_managed_event(event_data):
 
         if event_data.get("status") != "active":
-
             return False
 
-        if (
-            event_data.get("audience_role_id")
-            not in AUDIENCE_ROLES
-        ):
-
-            raise ValueError(
-                "Ungültiger AOM-Personenkreis."
-            )
+        if event_data.get("audience_role_id") not in AUDIENCE_ROLES:
+            raise ValueError("Ungültiger AOM-Personenkreis.")
 
         if not event_data.get("guild_id"):
-
-            raise ValueError(
-                "Fehlende Discord-Server-ID."
-            )
+            raise ValueError("Fehlende Discord-Server-ID.")
 
         if not event_data.get("chat_channel_id"):
-
-            raise ValueError(
-                "Fehlende Veranstaltungskanal-ID."
-            )
+            raise ValueError("Fehlende Veranstaltungskanal-ID.")
 
         if event_data["chat_channel_id"] in LEGACY_CHANNEL_IDS:
-
             raise ValueError(
                 "Ein permanenter Planungskanal darf "
                 "kein Veranstaltungskanal sein."
             )
 
         if not event_data.get("thread_id"):
+            raise ValueError("Fehlende Planungsthread-ID.")
 
-            raise ValueError(
-                "Fehlende Planungsthread-ID."
-            )
-
-        if (
-            event_data.get("channel_id")
-            != event_data["thread_id"]
-        ):
-
+        if event_data.get("channel_id") != event_data["thread_id"]:
             raise ValueError(
                 "Ungültige Planungsthread-Zuordnung."
             )
 
-    else:
-
-        if (
-            event_data.get("channel_id")
-            not in LEGACY_CHANNEL_IDS
-        ):
-
-            raise ValueError(
-                "Alter Planungskanal nicht freigegeben."
-            )
+    elif event_data.get("channel_id") not in LEGACY_CHANNEL_IDS:
+        raise ValueError("Alter Planungskanal nicht freigegeben.")
 
     if not event_data.get("message_id"):
-
-        raise ValueError(
-            "Fehlende Veranstaltungsnachrichten-ID."
-        )
+        raise ValueError("Fehlende Veranstaltungsnachrichten-ID.")
 
     if event_data["channel_id"] not in planer.channel_ids:
-
-        raise ValueError(
-            "Veranstaltungskanal nicht freigegeben."
-        )
+        raise ValueError("Veranstaltungskanal nicht freigegeben.")
 
     return True
 
@@ -134,40 +92,13 @@ def validate_stored_event(
 
 def prepare_stored_event(event_data):
 
-    event_data.setdefault(
-        "attendees",
-        []
-    )
-
-    event_data.setdefault(
-        "declined",
-        []
-    )
-
-    event_data.setdefault(
-        "date_votes",
-        {}
-    )
-
-    event_data.setdefault(
-        "wishes",
-        {}
-    )
-
-    event_data.setdefault(
-        "thread_id",
-        None
-    )
-
-    event_data.setdefault(
-        "thread_reference_message_id",
-        None
-    )
-
-    event_data.setdefault(
-        "location_pending",
-        False
-    )
+    event_data.setdefault("attendees", [])
+    event_data.setdefault("declined", [])
+    event_data.setdefault("date_votes", {})
+    event_data.setdefault("wishes", {})
+    event_data.setdefault("thread_id", None)
+    event_data.setdefault("thread_reference_message_id", None)
+    event_data.setdefault("location_pending", False)
 
     event_data["page"] = 0
 
@@ -179,7 +110,6 @@ def prepare_stored_event(event_data):
 def register_event_views(planer):
 
     registered = 0
-
     failed = 0
 
     for event_id, event_data in planer.events.items():
@@ -191,12 +121,9 @@ def register_event_views(planer):
                 event_id,
                 event_data
             ):
-
                 continue
 
-            prepare_stored_event(
-                event_data
-            )
+            prepare_stored_event(event_data)
 
             layout = create_event_layout(
                 planer,
@@ -209,11 +136,7 @@ def register_event_views(planer):
                 message_id=event_data["message_id"]
             )
 
-        except (
-            ValueError,
-            TypeError,
-            KeyError
-        ):
+        except (ValueError, TypeError, KeyError):
 
             failed += 1
 
@@ -228,8 +151,7 @@ def register_event_views(planer):
         registered += 1
 
         logger.info(
-            "Veranstaltungsbuttons registriert | "
-            "Event: %s",
+            "Veranstaltungsbuttons registriert | Event: %s",
             event_id
         )
 
@@ -245,11 +167,7 @@ def register_event_views(planer):
 # VERANSTALTUNGSNACHRICHT VALIDIEREN
 # ============================================================
 
-def validate_restore_message(
-    planer,
-    message,
-    event_data
-):
+def validate_restore_message(planer, message, event_data):
 
     if (
         planer.bot.user is None
@@ -257,13 +175,9 @@ def validate_restore_message(
         or message.channel.id != event_data["channel_id"]
         or message.id != event_data["message_id"]
     ):
-
-        raise ValueError(
-            "Ungültige Veranstaltungsnachricht."
-        )
+        raise ValueError("Ungültige Veranstaltungsnachricht.")
 
     if planer.is_start_message(message):
-
         raise ValueError(
             "Eine permanente Startnachricht darf "
             "nicht als Veranstaltung verwendet werden."
@@ -275,7 +189,6 @@ def validate_restore_message(
             message,
             event_data
         ):
-
             raise ValueError(
                 "Die Planungsübersicht konnte "
                 "nicht eindeutig zugeordnet werden."
@@ -285,13 +198,10 @@ def validate_restore_message(
 
 
 # ============================================================
-# PRIVATE STANDORTABFRAGE SCHLIESSEN
+# STANDORTABFRAGE SCHLIESSEN
 # ============================================================
 
-async def close_restored_location_prompt(
-    planer,
-    event_id
-):
+async def close_restored_location_prompt(planer, event_id):
 
     try:
 
@@ -303,8 +213,8 @@ async def close_restored_location_prompt(
     except discord.HTTPException:
 
         logger.warning(
-            "Private Standortabfrage konnte "
-            "nicht geschlossen werden | Event: %s",
+            "Standortabfrage konnte nicht "
+            "geschlossen werden | Event: %s",
             event_id
         )
 
@@ -313,14 +223,9 @@ async def close_restored_location_prompt(
 # NICHT MEHR EXISTIERENDE VERANSTALTUNG ENTFERNEN
 # ============================================================
 
-async def remove_missing_event(
-    planer,
-    event_id,
-    event_data
-):
+async def remove_missing_event(planer, event_id, event_data):
 
     if planer.events.get(event_id) is not event_data:
-
         return False
 
     await close_restored_location_prompt(
@@ -328,9 +233,7 @@ async def remove_missing_event(
         event_id
     )
 
-    removed = planer.events.pop(
-        event_id
-    )
+    removed = planer.events.pop(event_id)
 
     try:
 
@@ -377,22 +280,12 @@ async def remove_missing_event(
 # VERWAISTE VERANSTALTUNGEN BEREINIGEN
 # ============================================================
 
-async def cleanup_missing_event(
-    planer,
-    event_id,
-    event_data
-):
+async def cleanup_missing_event(planer, event_id, event_data):
 
     if planer.events.get(event_id) is not event_data:
-
         return False
 
     if is_managed_event(event_data):
-
-        # Bei neuen Veranstaltungen darf ein
-        # fehlender Planungsthread oder eine fehlende
-        # Planungsnachricht nicht automatisch zur
-        # Löschung des gesamten Chatverlaufs führen.
 
         try:
 
@@ -416,6 +309,9 @@ async def cleanup_missing_event(
 
             return False
 
+        # Solange der TC existiert, dürfen der Chatverlauf
+        # und die gespeicherten Daten nicht gelöscht werden.
+
         if channel is not None:
 
             logger.warning(
@@ -427,18 +323,11 @@ async def cleanup_missing_event(
 
             return False
 
-        # Nur wenn der komplette TC bereits fehlt,
-        # darf der gespeicherte Datensatz entfernt werden.
-
         return await remove_missing_event(
             planer,
             event_id,
             event_data
         )
-
-    # ========================================================
-    # ALTE VERANSTALTUNGSSTRUKTUR BEREINIGEN
-    # ========================================================
 
     try:
 
@@ -477,13 +366,10 @@ async def cleanup_missing_event(
 
 
 # ============================================================
-# BERECHTIGUNGEN DES VERANSTALTUNGS-TCS WIEDERHERSTELLEN
+# KANALBERECHTIGUNGEN WIEDERHERSTELLEN
 # ============================================================
 
-async def restore_chat_permissions(
-    channel,
-    event_data
-):
+async def restore_chat_permissions(channel, event_data):
 
     expected_overwrites = build_event_overwrites(
         channel.guild,
@@ -491,7 +377,6 @@ async def restore_chat_permissions(
     )
 
     if channel.overwrites == expected_overwrites:
-
         return channel
 
     channel = await channel.edit(
@@ -503,8 +388,8 @@ async def restore_chat_permissions(
     )
 
     logger.info(
-        "Veranstaltungsberechtigungen wiederhergestellt "
-        "| Kanal: %s",
+        "Veranstaltungsberechtigungen "
+        "wiederhergestellt | Kanal: %s",
         channel.id
     )
 
@@ -521,9 +406,6 @@ async def restore_missing_overview(
     event_data
 ):
 
-    # Zunächst überprüfen, ob die Übersicht noch
-    # existiert, aber ihre gespeicherte ID veraltet ist.
-
     message = await planer.find_event_message(
         thread,
         event_data
@@ -537,31 +419,20 @@ async def restore_missing_overview(
 
     if message is None:
 
-        # Nur die fehlende Übersicht wird neu erstellt.
-        #
-        # Der bestehende TC, der Planungsthread
-        # und alle Mitgliedschaften bleiben erhalten.
-
         message = await thread.send(
             view=layout,
             silent=True,
-            allowed_mentions=(
-                discord.AllowedMentions.none()
-            )
+            allowed_mentions=discord.AllowedMentions.none()
         )
 
     else:
 
         await message.edit(
             view=layout,
-            allowed_mentions=(
-                discord.AllowedMentions.none()
-            )
+            allowed_mentions=discord.AllowedMentions.none()
         )
 
-    previous_message_id = event_data.get(
-        "message_id"
-    )
+    previous_message_id = event_data.get("message_id")
 
     event_data["message_id"] = message.id
 
@@ -571,9 +442,7 @@ async def restore_missing_overview(
 
     except AOMStorageError:
 
-        event_data["message_id"] = (
-            previous_message_id
-        )
+        event_data["message_id"] = previous_message_id
 
         raise
 
@@ -593,7 +462,74 @@ async def restore_missing_overview(
 
 
 # ============================================================
-# NEUE VERANSTALTUNG WIEDERHERSTELLEN
+# SPIESS IN BESTEHENDE PLANUNGSTHREADS AUFNEHMEN
+# ============================================================
+
+async def sync_spiess_members(channel, thread):
+
+    if channel.guild.get_role(SPIESS_ROLE_ID) is None:
+        raise ValueError("Spieß-Rolle fehlt.")
+
+    # Tatsächliche Thread-Mitglieder abrufen.
+    # Nicht ausschließlich auf den lokalen Cache vertrauen.
+
+    existing_ids = {
+        member.id
+        for member in await thread.fetch_members()
+    }
+
+    failures = []
+
+    async for member in channel.guild.fetch_members(
+        limit=None
+    ):
+
+        if member.bot:
+            continue
+
+        if not is_spiess(member):
+            continue
+
+        # Bereits vorhandene Mitglieder nicht
+        # erneut zum Planungsthread hinzufügen.
+
+        if member.id in existing_ids:
+            continue
+
+        try:
+
+            await thread.add_user(member)
+
+            existing_ids.add(member.id)
+
+            logger.info(
+                "Spieß zum Planungsthread hinzugefügt "
+                "| Mitglied: %s | Thread: %s",
+                member.id,
+                thread.id
+            )
+
+        except discord.HTTPException:
+
+            failures.append(member.id)
+
+            logger.exception(
+                "Spieß-Aufnahme fehlgeschlagen "
+                "| Mitglied: %s | Thread: %s",
+                member.id,
+                thread.id
+            )
+
+    if failures:
+
+        raise ValueError(
+            f"{len(failures)} Spieß-Mitglieder "
+            "konnten nicht aufgenommen werden."
+        )
+
+
+# ============================================================
+# VERANSTALTUNG WIEDERHERSTELLEN
 # ============================================================
 
 async def restore_managed_event(
@@ -601,10 +537,6 @@ async def restore_managed_event(
     event_id,
     event_data
 ):
-
-    # ========================================================
-    # VERANSTALTUNGS-TC LADEN
-    # ========================================================
 
     channel = await get_event_chat(
         planer,
@@ -627,18 +559,12 @@ async def restore_managed_event(
 
         return "removed" if removed else "failed"
 
-    # ========================================================
-    # KANALBERECHTIGUNGEN ÜBERPRÜFEN
-    # ========================================================
+    # Neue Kanalberechtigungen einschließlich Spieß.
 
     channel = await restore_chat_permissions(
         channel,
         event_data
     )
-
-    # ========================================================
-    # BESTEHENDEN PLANUNGSTHREAD LADEN
-    # ========================================================
 
     thread = await get_event_thread(
         planer,
@@ -646,11 +572,6 @@ async def restore_managed_event(
     )
 
     if thread is None:
-
-        # Kein neuer Thread und keine automatischen
-        # Einladungen beim Neustart.
-        #
-        # Der Chatverlauf wird ausdrücklich geschützt.
 
         logger.error(
             "Planungsthread fehlt. "
@@ -662,20 +583,14 @@ async def restore_managed_event(
         return "failed"
 
     if thread.id != event_data["channel_id"]:
-
         raise ValueError(
             "Ungültige Planungsthread-Zuordnung."
         )
 
     if thread.parent_id != channel.id:
-
         raise ValueError(
             "Ungültiger übergeordneter Veranstaltungskanal."
         )
-
-    # ========================================================
-    # ARCHIVIERTEN PLANUNGSTHREAD AKTIVIEREN
-    # ========================================================
 
     if thread.archived:
 
@@ -685,10 +600,6 @@ async def restore_managed_event(
                 "Aktive AOM-Veranstaltung wiederherstellen"
             )
         )
-
-    # ========================================================
-    # PLANUNGSÜBERSICHT ABRUFEN
-    # ========================================================
 
     try:
 
@@ -710,10 +621,6 @@ async def restore_managed_event(
         event_data
     )
 
-    # ========================================================
-    # GESPEICHERTE VERANSTALTUNGSDATEN ANZEIGEN
-    # ========================================================
-
     layout = create_event_layout(
         planer,
         event_data,
@@ -722,9 +629,7 @@ async def restore_managed_event(
 
     await message.edit(
         view=layout,
-        allowed_mentions=(
-            discord.AllowedMentions.none()
-        )
+        allowed_mentions=discord.AllowedMentions.none()
     )
 
     planer.bot.add_view(
@@ -732,13 +637,7 @@ async def restore_managed_event(
         message_id=message.id
     )
 
-    # ========================================================
-    # VERANSTALTUNGSNAMEN SYNCHRONISIEREN
-    # ========================================================
-
-    # Falls die Kanalumbenennung bei einer
-    # früheren Bearbeitung fehlgeschlagen ist,
-    # wird sie beim Neustart erneut versucht.
+    # Veranstaltungsnamen synchronisieren.
 
     try:
 
@@ -761,6 +660,13 @@ async def restore_managed_event(
             event_id,
             exc_info=True
         )
+
+    # Fehlende Spieß-Mitglieder nachträglich aufnehmen.
+
+    await sync_spiess_members(
+        channel,
+        thread
+    )
 
     event_data["location_pending"] = False
 
@@ -789,18 +695,11 @@ async def restore_legacy_event(
     channel_id = event_data["channel_id"]
 
     if channel_id not in LEGACY_CHANNEL_IDS:
-
         raise ValueError(
             "Alter Planungskanal nicht freigegeben."
         )
 
-    # ========================================================
-    # BISHERIGEN PLANUNGSKANAL ABRUFEN
-    # ========================================================
-
-    channel = planer.bot.get_channel(
-        channel_id
-    )
+    channel = planer.bot.get_channel(channel_id)
 
     if channel is None:
 
@@ -808,33 +707,20 @@ async def restore_legacy_event(
             channel_id
         )
 
-    if not isinstance(
-        channel,
-        discord.TextChannel
-    ):
-
+    if not isinstance(channel, discord.TextChannel):
         raise ValueError(
             "Ungültiger alter Veranstaltungskanal."
         )
 
-    stored_guild_id = event_data.get(
-        "guild_id"
-    )
+    stored_guild_id = event_data.get("guild_id")
 
     if (
         stored_guild_id is not None
         and stored_guild_id != channel.guild.id
     ):
-
-        raise ValueError(
-            "Ungültiger Discord-Server."
-        )
+        raise ValueError("Ungültiger Discord-Server.")
 
     event_data["guild_id"] = channel.guild.id
-
-    # ========================================================
-    # BISHERIGE VERANSTALTUNGSNACHRICHT LADEN
-    # ========================================================
 
     try:
 
@@ -864,10 +750,6 @@ async def restore_legacy_event(
         event_data
     )
 
-    # ========================================================
-    # ALTEN CHAT-THREAD WIEDERHERSTELLEN
-    # ========================================================
-
     thread = await restore_event_thread(
         planer,
         event_data,
@@ -883,9 +765,6 @@ async def restore_legacy_event(
             event_id
         )
 
-    # Die Übersicht bleibt auch bei einem
-    # Fehler des alten Chat-Threads verfügbar.
-
     layout = create_event_layout(
         planer,
         event_data,
@@ -894,19 +773,13 @@ async def restore_legacy_event(
 
     await message.edit(
         view=layout,
-        allowed_mentions=(
-            discord.AllowedMentions.none()
-        )
+        allowed_mentions=discord.AllowedMentions.none()
     )
 
     planer.bot.add_view(
         layout,
         message_id=message.id
     )
-
-    # ========================================================
-    # ALTE STANDORTNACHRICHTEN BEREINIGEN
-    # ========================================================
 
     try:
 
@@ -951,18 +824,12 @@ async def restore_events(planer):
     async with planer.event_lock:
 
         restored_events = 0
-
         failed_events = 0
-
         removed_events = 0
-
         expired_events = 0
-
         incomplete_events = 0
 
-        now = datetime.now(
-            timezone.utc
-        )
+        now = datetime.now(timezone.utc)
 
         for event_id, event_data in list(
             planer.events.items()
@@ -970,18 +837,11 @@ async def restore_events(planer):
 
             try:
 
-                if planer.events.get(
-                    event_id
-                ) is not event_data:
-
+                if planer.events.get(event_id) is not event_data:
                     continue
 
-                # ============================================
-                # UNVOLLSTÄNDIGE ERSTELLUNGEN ÜBERSPRINGEN
-                # ============================================
-
-                # Diese werden bereits von der zentralen
-                # Bot-Logik behandelt.
+                # Unvollständige Erstellungen werden
+                # bereits vom zentralen Bot behandelt.
 
                 if (
                     is_managed_event(event_data)
@@ -991,10 +851,6 @@ async def restore_events(planer):
                     incomplete_events += 1
 
                     continue
-
-                # ============================================
-                # VERANSTALTUNGSDATEN ÜBERPRÜFEN
-                # ============================================
 
                 if not validate_stored_event(
                     planer,
@@ -1006,17 +862,14 @@ async def restore_events(planer):
 
                     continue
 
-                prepare_stored_event(
-                    event_data
-                )
-
-                # ============================================
-                # ABLAUFDATUM ÜBERPRÜFEN
-                # ============================================
+                prepare_stored_event(event_data)
 
                 expiration_date = get_expiration_date(
                     event_data
                 )
+
+                # Abgelaufene Veranstaltungen nicht
+                # erneut aktivieren oder Mitglieder einladen.
 
                 if now >= expiration_date:
 
@@ -1029,14 +882,7 @@ async def restore_events(planer):
                         event_id
                     )
 
-                    # Keine abgelaufenen Threads reaktivieren
-                    # und keine Übersichten neu erstellen.
-
                     continue
-
-                # ============================================
-                # NEUE ODER ALTE KANALSTRUKTUR
-                # ============================================
 
                 if is_managed_event(event_data):
 
@@ -1078,14 +924,9 @@ async def restore_events(planer):
                 )
 
                 # Ein Fehler darf nicht zur Löschung
-                # des Chatverlaufs oder der gespeicherten
-                # Veranstaltung führen.
+                # vorhandener Veranstaltungsdaten führen.
 
                 continue
-
-        # ====================================================
-        # AKTUALISIERTE VERANSTALTUNGSDATEN SPEICHERN
-        # ====================================================
 
         try:
 
@@ -1099,10 +940,6 @@ async def restore_events(planer):
             )
 
             raise
-
-        # ====================================================
-        # ABSCHLUSS PROTOKOLLIEREN
-        # ====================================================
 
         logger.info(
             "Wiederherstellung abgeschlossen | "

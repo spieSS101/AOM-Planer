@@ -6,7 +6,12 @@ from copy import deepcopy
 
 import discord
 
-from aom_threads import get_thread_url
+from aom_threads import (
+    get_thread_url,
+    is_managed_event
+)
+
+from aom_permissions import can_access_event
 
 
 BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
@@ -121,6 +126,79 @@ def get_deletion_date(event_data):
 
 
 # ============================================================
+# ZUGRIFF AUF DIE PLANUNGSÜBERSICHT
+# ============================================================
+
+def get_interaction_event(
+    planer,
+    interaction,
+    event_id,
+    require_event_message=True
+):
+
+    event = planer.events.get(event_id)
+
+    if event is None:
+
+        return None
+
+    if (
+        interaction.channel_id
+        not in planer.channel_ids
+        or interaction.channel_id
+        != event.get("channel_id")
+    ):
+
+        return None
+
+    if is_managed_event(event):
+
+        if event.get("status") != "active":
+
+            return None
+
+        if (
+            interaction.guild_id
+            != event.get("guild_id")
+            or interaction.channel_id
+            != event.get("thread_id")
+        ):
+
+            return None
+
+    if not can_access_event(
+        interaction.user,
+        event
+    ):
+
+        return None
+
+    request = event.get(
+        "delete_request"
+    ) or {}
+
+    if request.get("status") == "processing":
+
+        return None
+
+    if require_event_message:
+
+        message = interaction.message
+
+        if (
+            message is None
+            or message.id != event.get("message_id")
+            or planer.bot.user is None
+            or message.author.id != planer.bot.user.id
+            or planer.is_start_message(message)
+        ):
+
+            return None
+
+    return event
+
+
+# ============================================================
 # DISCORD-KOMPONENTENLIMIT
 # ============================================================
 
@@ -144,8 +222,8 @@ def validate_layout_limits(layout):
     if text_length > MAX_MESSAGE_TEXT:
 
         raise ValueError(
-            f"Das Textlimit der Veranstaltung "
-            f"wurde überschritten "
+            "Das Textlimit der Veranstaltung "
+            "wurde überschritten "
             f"({text_length}/{MAX_MESSAGE_TEXT} Zeichen). "
             "Bitte kürze oder entferne bestehende Inhalte."
         )
@@ -170,6 +248,8 @@ class AOMClearVotesView(discord.ui.View):
         self.planer = planer
         self.event_id = event_id
         self.user_id = user_id
+
+        self.allowed_categories = set(categories)
 
         options = [
             discord.SelectOption(
@@ -201,6 +281,22 @@ class AOMClearVotesView(discord.ui.View):
 
             return False
 
+        event = get_interaction_event(
+            self.planer,
+            interaction,
+            self.event_id,
+            require_event_message=False
+        )
+
+        if event is None:
+
+            await interaction.response.send_message(
+                "Diese Abstimmung ist nicht mehr verfügbar.",
+                ephemeral=True
+            )
+
+            return False
+
         return True
 
     async def clear_votes(self, interaction):
@@ -216,20 +312,20 @@ class AOMClearVotesView(discord.ui.View):
 
         async with self.planer.event_lock:
 
-            event = self.planer.events.get(
-                self.event_id
+            event = get_interaction_event(
+                self.planer,
+                interaction,
+                self.event_id,
+                require_event_message=False
             )
 
             if (
                 event is None
                 or interaction.user.id != self.user_id
-                or interaction.channel_id
-                not in self.planer.channel_ids
-                or interaction.channel_id
-                != event["channel_id"]
                 or not categories
                 or any(
                     category not in WISH_CATEGORIES
+                    or category not in self.allowed_categories
                     for category in categories
                 )
             ):
@@ -277,6 +373,8 @@ class AOMClearVotesView(discord.ui.View):
                     self.planer.bot.user is None
                     or message.author.id
                     != self.planer.bot.user.id
+                    or message.channel.id
+                    != event["channel_id"]
                     or self.planer.is_start_message(message)
                 ):
 
@@ -368,7 +466,8 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.add_item(self.container)
 
         # Verfügbare Komponenten berechnen.
-        # Dekorative Abstände nur reduzieren, wenn notwendig.
+        # Dekorative Abstände nur reduzieren,
+        # wenn das Discord-Limit erreicht wird.
 
         base = (
             1
@@ -407,6 +506,35 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.build_wishes()
         self.build_management()
         self.build_footer()
+
+    # ========================================================
+    # ZENTRALE INTERAKTIONSBERECHTIGUNG
+    # ========================================================
+
+    async def interaction_check(self, interaction):
+
+        event = get_interaction_event(
+            self.planer,
+            interaction,
+            self.event_id,
+            require_event_message=True
+        )
+
+        if event is None:
+
+            await interaction.response.send_message(
+                "Diese Veranstaltung ist nicht verfügbar "
+                "oder du besitzt keine Zugriffsberechtigung.",
+                ephemeral=True
+            )
+
+            return False
+
+        return True
+
+    # ========================================================
+    # DESIGN-HILFSFUNKTIONEN
+    # ========================================================
 
     def add_text(self, content):
 
@@ -529,28 +657,34 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # CHAT
+    # VERANSTALTUNGSCHAT
     # ========================================================
 
     def build_thread(self):
 
-        thread_url = get_thread_url(
+        # Bei neuen Veranstaltungen führt der Link
+        # zum übergeordneten Veranstaltungs-TC.
+        #
+        # Bei alten Veranstaltungen führt er weiterhin
+        # zum bisherigen Chat-Thread.
+
+        chat_url = get_thread_url(
             self.event_data
         )
 
-        if not thread_url:
+        if not chat_url:
 
             return
 
-        thread_button = discord.ui.Button(
+        chat_button = discord.ui.Button(
             label="Chat öffnen",
             style=discord.ButtonStyle.link,
-            url=thread_url
+            url=chat_url
         )
 
         self.container.add_item(
             discord.ui.ActionRow(
-                thread_button
+                chat_button
             )
         )
 
@@ -569,11 +703,11 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.event_data["location"]
         )
 
-        thread_url = get_thread_url(
+        chat_url = get_thread_url(
             self.event_data
         )
 
-        if thread_url:
+        if chat_url:
 
             self.add_text(
                 f"**Ort:** {location}"
@@ -1030,20 +1164,14 @@ class AOMEventLayout(discord.ui.LayoutView):
                 self.event_id
             )
 
-            event = self.planer.events.get(
-                self.event_id
+            event = get_interaction_event(
+                self.planer,
+                interaction,
+                self.event_id,
+                require_event_message=True
             )
 
-            if (
-                event is None
-                or interaction.channel_id
-                not in self.planer.channel_ids
-                or interaction.channel_id
-                != event["channel_id"]
-                or interaction.message is None
-                or interaction.message.id
-                != event["message_id"]
-            ):
+            if event is None:
 
                 return
 

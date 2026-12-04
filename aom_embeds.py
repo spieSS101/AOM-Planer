@@ -27,7 +27,7 @@ MEDIUM_SPACE = "\n\u200b\n"
 LARGE_SPACE = "\n\u200b\n\u200b\n"
 EXTRA_LARGE_SPACE = "\n\u200b\n\u200b\n\u200b\n"
 
-WISH_LINE_SPACE = "\n"
+WISH_LINE_SPACE = "\n-# \u200b\n"
 
 EVENT_COLOR = discord.Colour.dark_teal()
 
@@ -580,6 +580,7 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
 
             key = date_button_key(date)
+
             date_mapping[key] = date
 
             try:
@@ -1106,4 +1107,3 @@ def create_event_layout(
     validate_layout_limits(layout)
 
     return layout
-

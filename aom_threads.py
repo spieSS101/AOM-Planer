@@ -388,7 +388,7 @@ async def get_event_chat(planer, event_data):
             "Der Discord-Server ist nicht verfügbar."
         )
 
-    channels = await guild.fetch_channels()
+    channels = guild.text_channels
 
     matches = [
         channel

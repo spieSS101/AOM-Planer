@@ -1,3 +1,4 @@
+
 import logging
 from copy import deepcopy
 
@@ -6,6 +7,7 @@ import discord
 from aom_embeds import create_event_layout
 from aom_forms import MAX_TIME_LENGTH
 from aom_storage import AOMStorageError
+from aom_permissions import can_edit_event
 
 
 logger = logging.getLogger(__name__)
@@ -13,12 +15,9 @@ logger = logging.getLogger(__name__)
 
 def can_edit_time(interaction, event_data):
 
-    return (
-        interaction.user.id == event_data["creator_id"]
-        or (
-            isinstance(interaction.user, discord.Member)
-            and interaction.user.guild_permissions.administrator
-        )
+    return can_edit_event(
+        interaction.user,
+        event_data
     )
 
 
@@ -101,8 +100,8 @@ async def open_time_modal(
     if not can_edit_time(interaction, event_data):
 
         await interaction.response.send_message(
-            "Nur der Veranstalter und Administratoren "
-            "dürfen die Uhrzeit bearbeiten.",
+            "Du hast keine Berechtigung, "
+            "die Uhrzeit dieser Veranstaltung zu bearbeiten.",
             ephemeral=True
         )
         return
@@ -241,7 +240,8 @@ async def update_event_time(
             )
 
             if (
-                message.author.id != planer.bot.user.id
+                planer.bot.user is None
+                or message.author.id != planer.bot.user.id
                 or planer.is_start_message(message)
             ):
 

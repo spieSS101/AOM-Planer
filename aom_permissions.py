@@ -95,15 +95,7 @@ def get_audience_roles(member):
 
         return []
 
-    # ========================================================
-    # SONDERBERECHTIGUNG FÜR SPIESS
-    # ========================================================
-
-    # Spieß darf Veranstaltungen für sämtliche
-    # AOM-Personenkreise erstellen.
-    #
-    # Eine eigene Mitgliedschaft in der jeweiligen
-    # AOM-Rolle ist dafür nicht erforderlich.
+    # Spieß darf immer sämtliche AOM-Gruppen auswählen.
 
     if is_spiess(member):
 
@@ -113,10 +105,6 @@ def get_audience_roles(member):
             if (role := member.guild.get_role(role_id))
             is not None
         ]
-
-    # ========================================================
-    # REGULÄRE NUTZER
-    # ========================================================
 
     # Reguläre Nutzer dürfen ausschließlich
     # ihre eigenen AOM-Rollen auswählen.
@@ -174,8 +162,44 @@ def can_access_event(member, event_data):
 
         return False
 
+    # Spieß besitzt gruppenübergreifenden Zugriff
+    # auf sämtliche AOM-Veranstaltungen.
+
     return (
         is_admin(member)
+        or is_spiess(member)
+        or has_role(member, role_id)
+    )
+
+
+# ============================================================
+# AUTOMATISCHE AUFNAHME IN PLANUNGSTHREADS
+# ============================================================
+
+def can_join_planning_thread(member, event_data):
+
+    if (
+        not isinstance(member, discord.Member)
+        or member.bot
+    ):
+
+        return False
+
+    if member.guild.id != event_data.get("guild_id"):
+
+        return False
+
+    role_id = event_data.get("audience_role_id")
+
+    if role_id not in AUDIENCE_ROLES:
+
+        return False
+
+    # Alle Mitglieder der ausgewählten AOM-Gruppe
+    # sowie sämtliche Spieß-Mitglieder aufnehmen.
+
+    return (
+        is_spiess(member)
         or has_role(member, role_id)
     )
 
@@ -195,7 +219,7 @@ def can_edit_event(member, event_data):
 
 
 # ============================================================
-# WÜNSCHE LÖSCHEN
+# VORSCHLÄGE LÖSCHEN
 # ============================================================
 
 def can_delete_wish(member, event_data, wish):

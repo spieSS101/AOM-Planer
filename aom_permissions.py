@@ -10,10 +10,6 @@ STARTING_POINT_ID = 1577787008506532031
 
 EVENT_CATEGORY_ID = 1578462390800875520
 
-
-# Bisherige Planungskanäle für die Kompatibilität
-# mit bereits bestehenden Veranstaltungen.
-
 LEGACY_CHANNEL_IDS = frozenset({
     STARTING_POINT_ID,
     1577809398439616735
@@ -87,7 +83,7 @@ def is_event_creator(member, event_data):
 
 
 # ============================================================
-# AOM-ROLLEN EINES NUTZERS ERMITTELN
+# AUSWÄHLBARE AOM-PERSONENKREISE
 # ============================================================
 
 def get_audience_roles(member):
@@ -98,6 +94,32 @@ def get_audience_roles(member):
     ):
 
         return []
+
+    # ========================================================
+    # SONDERBERECHTIGUNG FÜR SPIESS
+    # ========================================================
+
+    # Spieß darf Veranstaltungen für sämtliche
+    # AOM-Personenkreise erstellen.
+    #
+    # Eine eigene Mitgliedschaft in der jeweiligen
+    # AOM-Rolle ist dafür nicht erforderlich.
+
+    if is_spiess(member):
+
+        return [
+            role
+            for role_id in AUDIENCE_ROLES
+            if (role := member.guild.get_role(role_id))
+            is not None
+        ]
+
+    # ========================================================
+    # REGULÄRE NUTZER
+    # ========================================================
+
+    # Reguläre Nutzer dürfen ausschließlich
+    # ihre eigenen AOM-Rollen auswählen.
 
     roles = {
         role.id: role
@@ -129,8 +151,7 @@ def can_create_event(member, role_id):
 
 def can_access_event(member, event_data):
 
-    # Alte Veranstaltungen besitzen noch
-    # keine Personenkreis-ID.
+    # Kompatibilität mit alten Veranstaltungen.
 
     if "audience_role_id" not in event_data:
 

@@ -141,7 +141,7 @@ async def get_event_category(planer, guild):
 # KANALBERECHTIGUNGEN INKLUSIVE SPIESS
 # ============================================================
 
-def build_event_overwrites(guild, role_id):
+def build_event_overwrites(guild, role_id, existing_channel=None):
 
     if role_id not in AUDIENCE_ROLES:
         raise ValueError(
@@ -238,6 +238,24 @@ def build_event_overwrites(guild, role_id):
             attach_files=True
         )
     }
+
+    # Individuelle Freigaben und Sperren bleiben bei der
+    # Wiederherstellung erhalten. Rollen-Overwrites bleiben
+    # weiterhin auf die festgelegten AOM-Rollen begrenzt.
+    if existing_channel is not None:
+        if existing_channel.guild.id != guild.id:
+            raise ValueError("Ungültiger Server für Kanalberechtigungen.")
+
+        for target, overwrite in existing_channel.overwrites.items():
+            is_member_target = (
+                isinstance(target, discord.Member)
+                or (
+                    isinstance(target, discord.Object)
+                    and target.type in (discord.abc.User, discord.Member, discord.User)
+                )
+            )
+            if is_member_target and target.id != bot_member.id:
+                overwrites[target] = overwrite
 
     return overwrites
 
@@ -361,12 +379,13 @@ async def ensure_event_chat(planer, guild, event_data):
 
     category = await get_event_category(planer, guild)
 
+    channel = await get_event_chat(planer, event_data)
+
     overwrites = build_event_overwrites(
         guild,
-        event_data["audience_role_id"]
+        event_data["audience_role_id"],
+        existing_channel=channel
     )
-
-    channel = await get_event_chat(planer, event_data)
 
     if channel is None:
 
@@ -594,7 +613,8 @@ async def add_eligible_thread_members(
 
             if not can_join_planning_thread(
                 member,
-                event_data
+                event_data,
+                channel
             ):
                 skipped_count += 1
                 continue
@@ -633,6 +653,57 @@ async def add_eligible_thread_members(
     )
 
     return failed_members
+
+
+# ============================================================
+# FEHLENDE MITGLIEDER IN BESTEHENDEN PLANUNGSTHREADS ERGÄNZEN
+# ============================================================
+
+async def sync_planning_thread_members(planer, channel, thread, event_data, members=None):
+    validate_event_chat(channel, event_data)
+    validate_event_thread(thread, event_data, bot_user_id=planer.bot.user.id)
+
+    if not is_managed_event(event_data) or event_data.get("status") != "active":
+        return []
+
+    if members is None:
+        members = [member async for member in channel.guild.fetch_members(limit=None)]
+
+    eligible = {
+        member.id: member for member in members
+        if can_join_planning_thread(member, event_data, channel)
+    }
+    if not eligible:
+        return []
+
+    existing_ids = {member.id for member in await thread.fetch_members()}
+    missing = [member for member_id, member in eligible.items() if member_id not in existing_ids]
+    if not missing:
+        return []
+
+    if thread.archived:
+        thread = await thread.edit(archived=False, reason="AOM-Planungsthread für neue Mitglieder aktivieren")
+
+    failures = []
+    for member in missing:
+        try:
+            # Kurz vor der Aufnahme die aktuellen Rollen und den
+            # tatsächlichen Kanalzugriff nochmals überprüfen.
+            current_member = await channel.guild.fetch_member(member.id)
+            current_channel = await get_event_chat(planer, event_data)
+            if current_channel is None:
+                break
+            if not can_join_planning_thread(current_member, event_data, current_channel):
+                continue
+            await thread.add_user(current_member)
+            logger.info("AOM-Threadaufnahme | Mitglied: %s | Thread: %s", member.id, thread.id)
+        except discord.NotFound:
+            # Mitglied/Kanal ist zwischenzeitlich verschwunden.
+            continue
+        except discord.HTTPException:
+            failures.append(member.id)
+            logger.exception("AOM-Threadaufnahme fehlgeschlagen | Mitglied: %s | Thread: %s", member.id, thread.id)
+    return failures
 
 
 # ============================================================

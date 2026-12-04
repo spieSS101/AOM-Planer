@@ -186,9 +186,6 @@ async def get_event_thread(
             "Der AOM Planer ist noch nicht angemeldet."
         )
 
-    # Kompatibilität mit bisherigen Threads,
-    # die an einer Nachricht erstellt wurden.
-
     thread_id = (
         event_data.get("thread_id")
         or event_data.get("message_id")
@@ -216,6 +213,93 @@ async def get_event_thread(
         thread,
         event_data,
         bot_user_id=planer.bot.user.id
+    )
+
+
+# ============================================================
+# BERECHTIGTE MITGLIEDER AUTOMATISCH HINZUFÜGEN
+# ============================================================
+
+async def add_eligible_thread_members(
+    planer,
+    channel,
+    thread,
+    event_data
+):
+
+    validate_event_thread(
+        thread,
+        event_data,
+        bot_user_id=planer.bot.user.id
+    )
+
+    added_count = 0
+    skipped_count = 0
+    failed_count = 0
+
+    try:
+
+        async for member in channel.guild.fetch_members(
+            limit=None
+        ):
+
+            # Andere Bots werden nicht hinzugefügt.
+
+            if member.bot:
+
+                skipped_count += 1
+                continue
+
+            # Nur Mitglieder mit Zugriff auf den
+            # jeweiligen Planungskanal hinzufügen.
+
+            permissions = channel.permissions_for(
+                member
+            )
+
+            if not permissions.view_channel:
+
+                skipped_count += 1
+                continue
+
+            try:
+
+                await thread.add_user(member)
+
+                added_count += 1
+
+            except discord.HTTPException:
+
+                failed_count += 1
+
+                logger.warning(
+                    "Mitglied konnte nicht zum "
+                    "Veranstaltungsthread hinzugefügt "
+                    "werden | Mitglied: %s | Thread: %s",
+                    member.id,
+                    thread.id,
+                    exc_info=True
+                )
+
+    except (
+        discord.HTTPException,
+        discord.ClientException
+    ):
+
+        logger.exception(
+            "Servermitglieder konnten nicht vollständig "
+            "abgerufen werden | Thread: %s",
+            thread.id
+        )
+
+    logger.info(
+        "Automatische Threadaufnahme abgeschlossen | "
+        "Thread: %s | Hinzugefügt: %s | "
+        "Übersprungen: %s | Fehler: %s",
+        thread.id,
+        added_count,
+        skipped_count,
+        failed_count
     )
 
 
@@ -578,6 +662,8 @@ async def ensure_event_thread(
         event_data
     )
 
+    newly_created = False
+
     if thread is None:
 
         event_data["thread_id"] = None
@@ -594,12 +680,6 @@ async def ensure_event_thread(
 
     if thread is None:
 
-        # Eigenständiger öffentlicher Thread.
-        #
-        # Der Thread wird direkt unter dem Textkanal
-        # erstellt und nicht an die Eventnachricht
-        # angehängt.
-
         thread = await channel.create_thread(
             name=get_thread_name(
                 event_data
@@ -614,6 +694,8 @@ async def ensure_event_thread(
             )
         )
 
+        newly_created = True
+
     validate_event_thread(
         thread,
         event_data,
@@ -623,16 +705,32 @@ async def ensure_event_thread(
     event_data["guild_id"] = channel.guild.id
     event_data["thread_id"] = thread.id
 
-    # Die Zuordnung wird vor der Begrüßungsnachricht
-    # dauerhaft gespeichert.
+    # Threadzuordnung dauerhaft speichern.
 
     planer.save_events()
+
+    # Verlinkungsnachricht erstellen und anpinnen.
 
     await ensure_thread_reference(
         planer,
         thread,
         event_data
     )
+
+    # Mitglieder ausschließlich bei der Erstellung
+    # eines neuen Threads automatisch hinzufügen.
+    #
+    # Bereits bestehende Threads werden bei einem
+    # Neustart nicht erneut mit Mitgliedern befüllt.
+
+    if newly_created:
+
+        await add_eligible_thread_members(
+            planer,
+            channel,
+            thread,
+            event_data
+        )
 
     planer.save_events()
 

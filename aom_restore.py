@@ -21,6 +21,8 @@ from aom_forms import close_location_prompt
 
 from aom_storage import AOMStorageError
 
+from aom_delete_requests import expire_delete_request
+
 
 logger = logging.getLogger(__name__)
 
@@ -576,6 +578,28 @@ async def restore_events(planer):
             )
 
             raise
+
+        # =====================================================
+        # OFFENE LÖSCHANFRAGEN ENTFERNTER EVENTS SCHLIESSEN
+        # =====================================================
+
+        for event_id, event_data in removed_data.items():
+
+            try:
+
+                await expire_delete_request(
+                    planer,
+                    event_data
+                )
+
+            except Exception:
+
+                logger.exception(
+                    "Offene Löschanfragen konnten "
+                    "bei der Wiederherstellung nicht "
+                    "geschlossen werden | Event: %s",
+                    event_id
+                )
 
         logger.info(
             "Wiederherstellung abgeschlossen | "

@@ -18,6 +18,7 @@ from aom_forms import (
 
 from aom_embeds import create_event_layout
 from aom_storage import AOMStorageError
+from aom_permissions import can_edit_event
 
 
 logger = logging.getLogger(__name__)
@@ -25,18 +26,9 @@ logger = logging.getLogger(__name__)
 
 def can_edit_location(user, event_data):
 
-    permissions = getattr(
+    return can_edit_event(
         user,
-        "guild_permissions",
-        None
-    )
-
-    return (
-        user.id == event_data["creator_id"]
-        or (
-            permissions is not None
-            and permissions.administrator
-        )
+        event_data
     )
 
 
@@ -117,6 +109,7 @@ async def open_location_modal(
             "Diese Veranstaltung ist nicht mehr verfügbar.",
             ephemeral=True
         )
+
         return
 
     if not can_edit_location(
@@ -125,11 +118,11 @@ async def open_location_modal(
     ):
 
         await interaction.response.send_message(
-            "Nur der Veranstaltungsersteller oder "
-            "Administratoren können den Standort "
-            "bearbeiten.",
+            "Du hast keine Berechtigung, "
+            "den Standort dieser Veranstaltung zu bearbeiten.",
             ephemeral=True
         )
+
         return
 
     await interaction.response.send_modal(
@@ -179,6 +172,7 @@ async def open_location_prompt_modal(
             "nicht mehr verfügbar.",
             ephemeral=True
         )
+
         return
 
     if event_data.get("location_url"):
@@ -335,6 +329,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                 "nicht mehr verfügbar.",
                 ephemeral=True
             )
+
             return
 
         url = self.location_url.value.strip()
@@ -345,6 +340,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                 "Der Standortlink ist zu lang.",
                 ephemeral=True
             )
+
             return
 
         if self.link_only and not url:
@@ -354,6 +350,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                 "Standortlink ein.",
                 ephemeral=True
             )
+
             return
 
         new_location = None
@@ -370,6 +367,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                     "Bitte gib einen Veranstaltungsort an.",
                     ephemeral=True
                 )
+
                 return
 
             if len(new_location) > MAX_LOCATION_LENGTH:
@@ -378,6 +376,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                     "Der Veranstaltungsort ist zu lang.",
                     ephemeral=True
                 )
+
                 return
 
             if len(new_time) > MAX_TIME_LENGTH:
@@ -386,6 +385,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                     "Die Uhrzeitangabe ist zu lang.",
                     ephemeral=True
                 )
+
                 return
 
         location_changed = (
@@ -426,6 +426,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                             f"\n\n{error}"
                         )
                     )
+
                     return
 
                 except Exception:
@@ -442,6 +443,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                             "Bitte versuche es erneut."
                         )
                     )
+
                     return
 
             else:
@@ -471,6 +473,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                         "nicht mehr verfügbar."
                     )
                 )
+
                 return
 
             if (
@@ -486,6 +489,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                         "Standortbearbeitung erneut."
                     )
                 )
+
                 return
 
             if (
@@ -501,6 +505,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                         "Standortbearbeitung erneut."
                     )
                 )
+
                 return
 
             if (
@@ -516,6 +521,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                         "Standortbearbeitung erneut."
                     )
                 )
+
                 return
 
             if not (
@@ -624,6 +630,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                         "Die bisherigen Angaben bleiben erhalten."
                     )
                 )
+
                 return
 
             try:
@@ -645,6 +652,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                         "dauerhaft gespeichert werden."
                     )
                 )
+
                 return
 
             try:
@@ -688,6 +696,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                             "Änderung ist fehlgeschlagen."
                         )
                     )
+
                     return
 
                 await interaction.edit_original_response(
@@ -697,6 +706,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                         "Standortänderung wurde zurückgesetzt."
                     )
                 )
+
                 return
 
             # Private Standortabfrage automatisch schließen,
@@ -739,6 +749,7 @@ class AOMLocationEditModal(discord.ui.Modal):
                             "konnte nicht vollständig entfernt werden."
                         )
                     )
+
                     return
 
         logger.info(
@@ -869,4 +880,3 @@ async def restore_location_message(
             "Alte Standortverwaltung entfernt | Event: %s",
             event_data["event_id"]
         )
-

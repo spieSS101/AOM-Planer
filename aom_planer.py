@@ -198,8 +198,10 @@ class AOMPlaner(commands.Cog):
         return discord.Embed(
             title="AOM – Alcoholic Operations Management",
             description=(
-                "Hier könnt ihr gemeinsame Aktivitäten planen, "
-                "Termine abstimmen und Wünsche äußern."
+                "Gemeinsame Pläne organisieren, "
+                "passende Termine finden, "
+                "die Teilnahme abstimmen und "
+                "benötigte Dinge koordinieren."
             ),
             color=discord.Color.dark_teal()
         )

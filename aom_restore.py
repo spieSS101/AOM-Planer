@@ -19,14 +19,13 @@ from aom_threads import (
     restore_event_thread,
     delete_event_thread,
     build_event_overwrites,
-    rename_event_chat
+    rename_event_chat,
+    sync_planning_thread_members
 )
 
 from aom_permissions import (
     LEGACY_CHANNEL_IDS,
-    AUDIENCE_ROLES,
-    SPIESS_ROLE_ID,
-    is_spiess
+    AUDIENCE_ROLES
 )
 
 from aom_forms import close_location_prompt
@@ -373,7 +372,8 @@ async def restore_chat_permissions(channel, event_data):
 
     expected_overwrites = build_event_overwrites(
         channel.guild,
-        event_data["audience_role_id"]
+        event_data["audience_role_id"],
+        existing_channel=channel
     )
 
     if channel.overwrites == expected_overwrites:
@@ -459,73 +459,6 @@ async def restore_missing_overview(
     )
 
     return message
-
-
-# ============================================================
-# SPIESS IN BESTEHENDE PLANUNGSTHREADS AUFNEHMEN
-# ============================================================
-
-async def sync_spiess_members(channel, thread):
-
-    if channel.guild.get_role(SPIESS_ROLE_ID) is None:
-        raise ValueError("Spieß-Rolle fehlt.")
-
-    # Tatsächliche Thread-Mitglieder abrufen.
-    # Nicht ausschließlich auf den lokalen Cache vertrauen.
-
-    existing_ids = {
-        member.id
-        for member in await thread.fetch_members()
-    }
-
-    failures = []
-
-    async for member in channel.guild.fetch_members(
-        limit=None
-    ):
-
-        if member.bot:
-            continue
-
-        if not is_spiess(member):
-            continue
-
-        # Bereits vorhandene Mitglieder nicht
-        # erneut zum Planungsthread hinzufügen.
-
-        if member.id in existing_ids:
-            continue
-
-        try:
-
-            await thread.add_user(member)
-
-            existing_ids.add(member.id)
-
-            logger.info(
-                "Spieß zum Planungsthread hinzugefügt "
-                "| Mitglied: %s | Thread: %s",
-                member.id,
-                thread.id
-            )
-
-        except discord.HTTPException:
-
-            failures.append(member.id)
-
-            logger.exception(
-                "Spieß-Aufnahme fehlgeschlagen "
-                "| Mitglied: %s | Thread: %s",
-                member.id,
-                thread.id
-            )
-
-    if failures:
-
-        raise ValueError(
-            f"{len(failures)} Spieß-Mitglieder "
-            "konnten nicht aufgenommen werden."
-        )
 
 
 # ============================================================
@@ -661,12 +594,16 @@ async def restore_managed_event(
             exc_info=True
         )
 
-    # Fehlende Spieß-Mitglieder nachträglich aufnehmen.
-
-    await sync_spiess_members(
-        channel,
-        thread
+    # Alle fehlenden berechtigten Mitglieder nachträglich aufnehmen.
+    # Bereits vorhandene Mitglieder werden nicht erneut eingeladen.
+    failures = await sync_planning_thread_members(
+        planer, channel, thread, event_data
     )
+    if failures:
+        logger.warning(
+            "AOM-Threadaufnahme unvollständig | Event: %s | Fehler: %s",
+            event_id, len(failures)
+        )
 
     event_data["location_pending"] = False
 

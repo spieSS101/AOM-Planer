@@ -11,6 +11,7 @@ from aom_storage import AOMStorageError
 from aom_location_edit import delete_location_message
 from aom_threads import delete_event_thread
 from aom_forms import close_location_prompt
+from aom_delete_requests import expire_delete_request
 
 
 logger = logging.getLogger(__name__)
@@ -154,6 +155,21 @@ class AOMCleanup:
                     )
 
                     if now < expiration_date:
+
+                        continue
+
+                    request = event_data.get(
+                        "delete_request"
+                    )
+
+                    if (
+                        request
+                        and request.get("status")
+                        == "processing"
+                    ):
+
+                        # Eine genehmigte Löschanfrage
+                        # wird bereits verarbeitet.
 
                         continue
 
@@ -389,6 +405,25 @@ class AOMCleanup:
             )
 
             return
+
+        # ====================================================
+        # OFFENE LÖSCHANFRAGEN SCHLIESSEN
+        # ====================================================
+
+        try:
+
+            await expire_delete_request(
+                self.planer,
+                event_data
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Offene Löschanfragen konnten "
+                "nicht geschlossen werden | Event: %s",
+                event_id
+            )
 
         logger.info(
             "Veranstaltung inklusive Thread, "

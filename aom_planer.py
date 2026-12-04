@@ -8,27 +8,11 @@ from datetime import datetime, timezone
 import discord
 from discord.ext import commands
 
-from aom_forms import (
-    open_event_creation,
-    show_location_prompt
-)
-
-from aom_embeds import (
-    create_event_layout,
-    WISH_CATEGORIES
-)
-
-from aom_votes import (
-    toggle_date_vote,
-    toggle_wish_vote
-)
-
+from aom_forms import open_event_creation, show_location_prompt
+from aom_embeds import create_event_layout, WISH_CATEGORIES
+from aom_votes import toggle_date_vote, toggle_wish_vote
 from aom_wishes import open_wish_modal
-
-from aom_cleanup import (
-    AOMCleanup,
-    get_expiration_date
-)
+from aom_cleanup import AOMCleanup, get_expiration_date
 
 from aom_permissions import (
     STARTING_POINT_ID,
@@ -46,35 +30,18 @@ from aom_threads import (
     delete_event_space
 )
 
-from aom_delete_requests import (
-    register_delete_request_views
-)
-
-from aom_storage import (
-    load_events,
-    save_events,
-    AOMStorageError
-)
-
-from aom_restore import (
-    register_event_views,
-    restore_events
-)
+from aom_delete_requests import register_delete_request_views
+from aom_storage import load_events, save_events, AOMStorageError
+from aom_restore import register_event_views, restore_events
 
 
 logger = logging.getLogger(__name__)
 
 
-# ============================================================
-# PERMANENTER STARTBUTTON
-# ============================================================
-
 class AOMStartView(discord.ui.View):
 
     def __init__(self, planer):
-
         super().__init__(timeout=None)
-
         self.planer = planer
 
     @discord.ui.button(
@@ -83,78 +50,38 @@ class AOMStartView(discord.ui.View):
         style=discord.ButtonStyle.primary,
         custom_id="aom:create_event"
     )
-    async def create_event(
-        self,
-        interaction,
-        button
-    ):
+    async def create_event(self, interaction, button):
+        await open_event_creation(self.planer, interaction)
 
-        await open_event_creation(
-            self.planer,
-            interaction
-        )
-
-
-# ============================================================
-# ZENTRALE BOT-LOGIK
-# ============================================================
 
 class AOMPlaner(commands.Cog):
 
     def __init__(self, bot):
-
         self.bot = bot
-
         self.start_lock = asyncio.Lock()
-
         self.event_lock = asyncio.Lock()
-
         self.initialized = False
-
         self.starting_point_id = STARTING_POINT_ID
-
         self.category_id = EVENT_CATEGORY_ID
-
-        self.audience_roles = dict(
-            AUDIENCE_ROLES
-        )
-
+        self.audience_roles = dict(AUDIENCE_ROLES)
         self.events = load_events()
-
         self.location_prompts = {}
-
         self.cleanup = AOMCleanup(self)
-
-    # ========================================================
-    # FREIGEGEBENE PLANUNGSKANÄLE
-    # ========================================================
 
     @property
     def channel_ids(self):
 
-        # Alte Planungskanäle bleiben für bestehende
-        # Veranstaltungen weiterhin freigegeben.
-
-        channels = set(
-            LEGACY_CHANNEL_IDS
-        )
-
-        # Neue Planungsthreads werden dynamisch
-        # aus den gespeicherten Veranstaltungen ermittelt.
+        channels = set(LEGACY_CHANNEL_IDS)
 
         for event in self.events.values():
 
             if not is_managed_event(event):
-
                 continue
 
             if event.get("status") != "active":
-
                 continue
 
-            thread_id = event.get(
-                "thread_id"
-            )
+            thread_id = event.get("thread_id")
 
             if (
                 thread_id
@@ -162,7 +89,6 @@ class AOMPlaner(commands.Cog):
                 and event.get("message_id")
                 and thread_id not in LEGACY_CHANNEL_IDS
             ):
-
                 channels.add(thread_id)
 
         return channels
@@ -176,23 +102,15 @@ class AOMPlaner(commands.Cog):
             if (
                 is_managed_event(event)
                 and event.get("chat_channel_id")
-                and event["chat_channel_id"]
-                not in LEGACY_CHANNEL_IDS
+                and event["chat_channel_id"] not in LEGACY_CHANNEL_IDS
             )
         }
 
-    # ========================================================
-    # COG INITIALISIEREN
-    # ========================================================
-
     async def cog_load(self):
 
-        self.bot.add_view(
-            AOMStartView(self)
-        )
+        self.bot.add_view(AOMStartView(self))
 
         register_event_views(self)
-
         register_delete_request_views(self)
 
         self.cleanup.start()
@@ -209,34 +127,25 @@ class AOMPlaner(commands.Cog):
     # THREAD-SYSTEMNACHRICHTEN ENTFERNEN
     # ========================================================
 
-    async def remove_thread_system_message(
-        self,
-        message
-    ):
+    async def remove_thread_system_message(self, message):
 
         if self.bot.user is None:
-
             return
 
         if message.guild is None:
-
             return
 
         allowed_channels = (
-            set(LEGACY_CHANNEL_IDS)
-            | self.event_chat_ids
+            set(LEGACY_CHANNEL_IDS) | self.event_chat_ids
         )
 
         if message.channel.id not in allowed_channels:
-
             return
 
         if message.author.id != self.bot.user.id:
-
             return
 
         if message.type != discord.MessageType.thread_created:
-
             return
 
         try:
@@ -251,42 +160,32 @@ class AOMPlaner(commands.Cog):
             )
 
         except discord.NotFound:
-
             pass
 
         except discord.HTTPException:
 
             logger.exception(
-                "Thread-Systemnachricht konnte "
-                "nicht entfernt werden | Nachricht: %s",
+                "Thread-Systemnachricht konnte nicht "
+                "entfernt werden | Nachricht: %s",
                 message.id
             )
 
     @commands.Cog.listener()
     async def on_message(self, message):
 
-        await self.remove_thread_system_message(
-            message
-        )
+        await self.remove_thread_system_message(message)
 
     # ========================================================
     # DISCORD-KOMPONENTEN DURCHSUCHEN
     # ========================================================
 
-    def iter_message_components(
-        self,
-        components
-    ):
+    def iter_message_components(self, components):
 
         for component in components:
 
             yield component
 
-            children = getattr(
-                component,
-                "children",
-                []
-            )
+            children = getattr(component, "children", [])
 
             if children:
 
@@ -294,11 +193,7 @@ class AOMPlaner(commands.Cog):
                     children
                 )
 
-            accessory = getattr(
-                component,
-                "accessory",
-                None
-            )
+            accessory = getattr(component, "accessory", None)
 
             if accessory is not None:
 
@@ -311,27 +206,24 @@ class AOMPlaner(commands.Cog):
     def create_start_embed(self):
 
         return discord.Embed(
-            title="AOM – Alcoholic Operations Management",
+            title="AOM – Gemeinsame Veranstaltungsplanung",
             description=(
-                "Gemeinsame Pläne organisieren, "
-                "passende Termine finden, "
-                "die Teilnahme abstimmen und "
-                "benötigte Dinge koordinieren."
+                "Hier kannst du gemeinsame Treffen und Aktivitäten "
+                "organisieren. Für jede Veranstaltung wird automatisch "
+                "ein eigener Textkanal mit Planungsübersicht erstellt. "
+                "Dort können Termine abgestimmt, Teilnahmen koordiniert, "
+                "Vorschläge gesammelt und gemeinsame Absprachen "
+                "getroffen werden."
             ),
             color=discord.Color.dark_teal()
         )
 
-    def is_start_message(
-        self,
-        message
-    ):
+    def is_start_message(self, message):
 
         if self.bot.user is None:
-
             return False
 
         if message.author.id != self.bot.user.id:
-
             return False
 
         return any(
@@ -354,9 +246,7 @@ class AOMPlaner(commands.Cog):
                 "im Starting Point erstellt werden."
             )
 
-        channel = self.bot.get_channel(
-            channel_id
-        )
+        channel = self.bot.get_channel(channel_id)
 
         if channel is None:
 
@@ -364,10 +254,7 @@ class AOMPlaner(commands.Cog):
                 channel_id
             )
 
-        if not isinstance(
-            channel,
-            discord.TextChannel
-        ):
+        if not isinstance(channel, discord.TextChannel):
 
             raise ValueError(
                 "Der Starting Point ist kein Textchannel."
@@ -376,22 +263,18 @@ class AOMPlaner(commands.Cog):
         if channel.category_id != EVENT_CATEGORY_ID:
 
             raise ValueError(
-                "Der Starting Point befindet sich "
-                "nicht in der AOM-Veranstaltungskategorie."
+                "Der Starting Point befindet sich nicht "
+                "in der AOM-Veranstaltungskategorie."
             )
 
-        async for message in channel.history(
-            limit=None
-        ):
+        async for message in channel.history(limit=None):
 
             if self.is_start_message(message):
 
                 await message.edit(
                     embed=self.create_start_embed(),
                     view=AOMStartView(self),
-                    allowed_mentions=(
-                        discord.AllowedMentions.none()
-                    )
+                    allowed_mentions=discord.AllowedMentions.none()
                 )
 
                 logger.info(
@@ -405,9 +288,7 @@ class AOMPlaner(commands.Cog):
             embed=self.create_start_embed(),
             view=AOMStartView(self),
             silent=True,
-            allowed_mentions=(
-                discord.AllowedMentions.none()
-            )
+            allowed_mentions=discord.AllowedMentions.none()
         )
 
         logger.info(
@@ -426,14 +307,11 @@ class AOMPlaner(commands.Cog):
         for channel_id in LEGACY_CHANNEL_IDS:
 
             if channel_id == STARTING_POINT_ID:
-
                 continue
 
             try:
 
-                channel = self.bot.get_channel(
-                    channel_id
-                )
+                channel = self.bot.get_channel(channel_id)
 
                 if channel is None:
 
@@ -441,46 +319,33 @@ class AOMPlaner(commands.Cog):
                         channel_id
                     )
 
-                if not isinstance(
-                    channel,
-                    discord.TextChannel
-                ):
-
+                if not isinstance(channel, discord.TextChannel):
                     continue
 
-                async for message in channel.history(
-                    limit=None
-                ):
+                async for message in channel.history(limit=None):
 
                     if not self.is_start_message(message):
-
                         continue
 
                     embed = self.create_start_embed()
 
                     embed.description = (
-                        "Neue Veranstaltungen werden "
-                        "ab sofort im "
-                        f"<#{STARTING_POINT_ID}> "
-                        "erstellt."
+                        "Neue Veranstaltungen werden ab sofort "
+                        f"im <#{STARTING_POINT_ID}> erstellt."
                     )
 
                     await message.edit(
                         embed=embed,
                         view=None,
-                        allowed_mentions=(
-                            discord.AllowedMentions.none()
-                        )
+                        allowed_mentions=discord.AllowedMentions.none()
                     )
 
                     logger.info(
-                        "Alter Startbutton deaktiviert | "
-                        "Kanal: %s",
+                        "Alter Startbutton deaktiviert | Kanal: %s",
                         channel_id
                     )
 
             except discord.NotFound:
-
                 continue
 
             except discord.HTTPException:
@@ -493,58 +358,37 @@ class AOMPlaner(commands.Cog):
                 )
 
     # ========================================================
-    # VERANSTALTUNGSNACHRICHT IDENTIFIZIEREN
+    # VERANSTALTUNGSNACHRICHT VALIDIEREN
     # ========================================================
 
-    def is_event_message(
-        self,
-        message,
-        event_data
-    ):
+    def is_event_message(self, message, event_data):
 
         if self.bot.user is None:
-
             return False
 
         if message.author.id != self.bot.user.id:
-
             return False
 
         if self.is_start_message(message):
-
             return False
 
-        if message.channel.id != event_data.get(
-            "channel_id"
-        ):
-
+        if message.channel.id != event_data.get("channel_id"):
             return False
 
         expected_id = (
-            f'aom:management:time:{event_data["event_id"]}'
+            f"aom:management:time:{event_data['event_id']}"
         )
 
         return any(
-            getattr(component, "custom_id", None)
-            == expected_id
+            getattr(component, "custom_id", None) == expected_id
             for component in self.iter_message_components(
                 message.components
             )
         )
 
-    # ========================================================
-    # BEREITS VERÖFFENTLICHTE ÜBERSICHT WIEDERFINDEN
-    # ========================================================
+    async def find_event_message(self, thread, event_data):
 
-    async def find_event_message(
-        self,
-        thread,
-        event_data
-    ):
-
-        message_id = event_data.get(
-            "message_id"
-        )
+        message_id = event_data.get("message_id")
 
         if message_id:
 
@@ -554,10 +398,7 @@ class AOMPlaner(commands.Cog):
                     message_id
                 )
 
-                if self.is_event_message(
-                    message,
-                    event_data
-                ):
+                if self.is_event_message(message, event_data):
 
                     return message
 
@@ -567,19 +408,13 @@ class AOMPlaner(commands.Cog):
                 )
 
             except discord.NotFound:
-
                 pass
 
         matches = []
 
-        async for message in thread.history(
-            limit=None
-        ):
+        async for message in thread.history(limit=None):
 
-            if self.is_event_message(
-                message,
-                event_data
-            ):
+            if self.is_event_message(message, event_data):
 
                 matches.append(message)
 
@@ -597,47 +432,25 @@ class AOMPlaner(commands.Cog):
         return None
 
     # ========================================================
-    # VERANSTALTUNGSDATEN VORBEREITEN
+    # VERANSTALTUNGSDATEN INITIALISIEREN
     # ========================================================
 
-    def initialize_event_data(
-        self,
-        event_data
-    ):
+    def initialize_event_data(self, event_data):
 
-        event_data["event_id"] = (
-            uuid.uuid4().hex
-        )
-
+        event_data["event_id"] = uuid.uuid4().hex
         event_data["status"] = "creating"
-
         event_data["page"] = 0
 
-        event_data["source_channel_id"] = (
-            STARTING_POINT_ID
-        )
-
-        event_data["channel_id"] = (
-            STARTING_POINT_ID
-        )
+        event_data["source_channel_id"] = STARTING_POINT_ID
+        event_data["channel_id"] = STARTING_POINT_ID
 
         event_data["chat_channel_id"] = None
-
         event_data["thread_id"] = None
-
         event_data["message_id"] = None
+        event_data["thread_reference_message_id"] = None
 
-        event_data[
-            "thread_reference_message_id"
-        ] = None
-
-        event_data[
-            "thread_members_initialized"
-        ] = False
-
-        event_data[
-            "thread_member_failures"
-        ] = []
+        event_data["thread_members_initialized"] = False
+        event_data["thread_member_failures"] = []
 
         event_data["date_votes"] = {
             date: []
@@ -650,43 +463,30 @@ class AOMPlaner(commands.Cog):
         }
 
         event_data["attendees"] = []
-
         event_data["declined"] = []
-
         event_data["location_pending"] = False
 
-        event_data.pop(
-            "location_message_id",
-            None
-        )
+        event_data.pop("location_message_id", None)
 
         return event_data
 
     # ========================================================
-    # UNVOLLSTÄNDIGE ERSTELLUNG ZURÜCKSETZEN
+    # FEHLGESCHLAGENE ERSTELLUNG BEREINIGEN
     # ========================================================
 
-    async def rollback_event_creation(
-        self,
-        event_data
-    ):
+    async def rollback_event_creation(self, event_data):
 
         event_id = event_data["event_id"]
 
         if not is_managed_event(event_data):
-
             return False
 
         if event_data.get("status") == "active":
-
             return False
 
         try:
 
-            await delete_event_space(
-                self,
-                event_data
-            )
+            await delete_event_space(self, event_data)
 
         except (
             discord.HTTPException,
@@ -697,13 +497,10 @@ class AOMPlaner(commands.Cog):
         ):
 
             logger.exception(
-                "Unvollständige Veranstaltung konnte "
-                "nicht entfernt werden | Event: %s",
+                "Unvollständige Veranstaltung konnte nicht "
+                "entfernt werden | Event: %s",
                 event_id
             )
-
-            # Der Datensatz bleibt erhalten, damit
-            # später erneut aufgeräumt werden kann.
 
             try:
 
@@ -718,10 +515,7 @@ class AOMPlaner(commands.Cog):
 
             return False
 
-        removed = self.events.pop(
-            event_id,
-            None
-        )
+        removed = self.events.pop(event_id, None)
 
         try:
 
@@ -734,15 +528,14 @@ class AOMPlaner(commands.Cog):
                 self.events[event_id] = removed
 
             logger.exception(
-                "Bereinigte Veranstaltung konnte "
-                "nicht aus dem Speicher entfernt werden."
+                "Bereinigte Veranstaltung konnte nicht "
+                "aus dem Speicher entfernt werden."
             )
 
             return False
 
         logger.info(
-            "Unvollständige Veranstaltung bereinigt | "
-            "Event: %s",
+            "Unvollständige Veranstaltung bereinigt | Event: %s",
             event_id
         )
 
@@ -752,50 +545,30 @@ class AOMPlaner(commands.Cog):
     # PLANUNGSÜBERSICHT VERÖFFENTLICHEN
     # ========================================================
 
-    async def publish_event(
-        self,
-        thread,
-        event_data
-    ):
+    async def publish_event(self, thread, event_data):
 
         if event_data.get("status") != "creating":
 
-            raise ValueError(
-                "Ungültiger Erstellungsstatus."
-            )
+            raise ValueError("Ungültiger Erstellungsstatus.")
 
-        if not event_data.get(
-            "thread_members_initialized"
-        ):
+        if not event_data.get("thread_members_initialized"):
 
             raise ValueError(
-                "Die Thread-Mitglieder wurden "
-                "noch nicht vollständig hinzugefügt."
+                "Die Thread-Mitglieder wurden noch "
+                "nicht vollständig hinzugefügt."
             )
 
-        if thread.id != event_data.get(
-            "channel_id"
-        ):
+        if thread.id != event_data.get("channel_id"):
 
-            raise ValueError(
-                "Ungültiger Planungsthread."
-            )
+            raise ValueError("Ungültiger Planungsthread.")
 
-        if thread.id != event_data.get(
-            "thread_id"
-        ):
+        if thread.id != event_data.get("thread_id"):
 
-            raise ValueError(
-                "Ungültige Threadzuordnung."
-            )
+            raise ValueError("Ungültige Threadzuordnung.")
 
-        if thread.parent_id != event_data.get(
-            "chat_channel_id"
-        ):
+        if thread.parent_id != event_data.get("chat_channel_id"):
 
-            raise ValueError(
-                "Ungültiger Veranstaltungskanal."
-            )
+            raise ValueError("Ungültiger Veranstaltungskanal.")
 
         if (
             self.bot.user is None
@@ -803,8 +576,7 @@ class AOMPlaner(commands.Cog):
         ):
 
             raise ValueError(
-                "Der Planungsthread gehört "
-                "nicht zum AOM Planer."
+                "Der Planungsthread gehört nicht zum AOM Planer."
             )
 
         layout = create_event_layout(
@@ -820,27 +592,19 @@ class AOMPlaner(commands.Cog):
 
         if message is None:
 
-            # Erst an dieser Stelle wird die eigentliche
-            # Übersicht im Thread veröffentlicht.
-
             message = await thread.send(
                 view=layout,
-                allowed_mentions=(
-                    discord.AllowedMentions.none()
-                )
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
         else:
 
             await message.edit(
                 view=layout,
-                allowed_mentions=(
-                    discord.AllowedMentions.none()
-                )
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
         event_data["message_id"] = message.id
-
         event_data["status"] = "active"
 
         try:
@@ -848,10 +612,6 @@ class AOMPlaner(commands.Cog):
             self.save_events()
 
         except AOMStorageError:
-
-            # Falls die Nachricht bereits veröffentlicht
-            # wurde, bleibt ihre ID für die spätere
-            # Wiederherstellung erhalten.
 
             event_data["status"] = "creating"
 
@@ -871,11 +631,7 @@ class AOMPlaner(commands.Cog):
     # VERANSTALTUNG ERSTELLEN
     # ========================================================
 
-    async def create_event(
-        self,
-        interaction,
-        event_data
-    ):
+    async def create_event(self, interaction, event_data):
 
         if not interaction.response.is_done():
 
@@ -887,9 +643,7 @@ class AOMPlaner(commands.Cog):
         if not self.initialized:
 
             await interaction.edit_original_response(
-                content=(
-                    "Der AOM Planer ist noch nicht bereit."
-                )
+                content="Der AOM Planer ist noch nicht bereit."
             )
 
             return False
@@ -897,12 +651,9 @@ class AOMPlaner(commands.Cog):
         if (
             interaction.guild is None
             or interaction.channel_id != STARTING_POINT_ID
-            or interaction.user.id
-            != event_data.get("creator_id")
-            or interaction.guild_id
-            != event_data.get("guild_id")
-            or event_data.get("source_channel_id")
-            != STARTING_POINT_ID
+            or interaction.user.id != event_data.get("creator_id")
+            or interaction.guild_id != event_data.get("guild_id")
+            or event_data.get("source_channel_id") != STARTING_POINT_ID
         ):
 
             await interaction.edit_original_response(
@@ -914,23 +665,15 @@ class AOMPlaner(commands.Cog):
 
             return False
 
-        role_id = event_data.get(
-            "audience_role_id"
-        )
+        role_id = event_data.get("audience_role_id")
 
         if (
             role_id not in AUDIENCE_ROLES
-            or not can_create_event(
-                interaction.user,
-                role_id
-            )
+            or not can_create_event(interaction.user, role_id)
         ):
 
             await interaction.edit_original_response(
-                content=(
-                    "Du besitzt die ausgewählte "
-                    "AOM-Rolle nicht."
-                )
+                content="Du besitzt die ausgewählte AOM-Rolle nicht."
             )
 
             return False
@@ -939,9 +682,6 @@ class AOMPlaner(commands.Cog):
 
         try:
 
-            # Rollenmitgliedschaft erneut direkt
-            # bei Discord überprüfen.
-
             member = await guild.fetch_member(
                 interaction.user.id
             )
@@ -949,18 +689,12 @@ class AOMPlaner(commands.Cog):
         except discord.HTTPException:
 
             await interaction.edit_original_response(
-                content=(
-                    "Deine AOM-Rollen konnten "
-                    "nicht überprüft werden."
-                )
+                content="Deine AOM-Rollen konnten nicht überprüft werden."
             )
 
             return False
 
-        if not can_create_event(
-            member,
-            role_id
-        ):
+        if not can_create_event(member, role_id):
 
             await interaction.edit_original_response(
                 content=(
@@ -971,9 +705,7 @@ class AOMPlaner(commands.Cog):
 
             return False
 
-        role = guild.get_role(
-            role_id
-        )
+        role = guild.get_role(role_id)
 
         if role is None:
 
@@ -986,32 +718,23 @@ class AOMPlaner(commands.Cog):
 
             return False
 
-        event_data[
-            "audience_role_name"
-        ] = role.name
+        event_data["audience_role_name"] = role.name
 
-        self.initialize_event_data(
-            event_data
-        )
+        self.initialize_event_data(event_data)
 
         event_id = event_data["event_id"]
 
         async with self.event_lock:
 
-            # Veranstaltungsdaten bereits vor der
-            # eigentlichen Kanalerstellung überprüfen.
-
             try:
 
-                if (
-                    get_expiration_date(event_data)
-                    <= datetime.now(timezone.utc)
+                if get_expiration_date(event_data) <= datetime.now(
+                    timezone.utc
                 ):
 
                     raise ValueError(
-                        "Die angegebenen Termine würden "
-                        "zur sofortigen automatischen "
-                        "Löschung führen."
+                        "Die angegebenen Termine würden zur "
+                        "sofortigen automatischen Löschung führen."
                     )
 
                 create_event_layout(
@@ -1020,25 +743,16 @@ class AOMPlaner(commands.Cog):
                     page=0
                 )
 
-            except (
-                ValueError,
-                TypeError,
-                KeyError
-            ) as error:
+            except (ValueError, TypeError, KeyError) as error:
 
                 await interaction.edit_original_response(
                     content=(
-                        "Die Veranstaltung konnte "
-                        "nicht erstellt werden.\n\n"
-                        f"{error}"
+                        "Die Veranstaltung konnte nicht "
+                        f"erstellt werden.\n\n{error}"
                     )
                 )
 
                 return False
-
-            # Erstellungsdatensatz zuerst speichern.
-            # Somit bleiben auch teilweise erstellte
-            # Veranstaltungen nachvollziehbar.
 
             self.events[event_id] = event_data
 
@@ -1048,10 +762,7 @@ class AOMPlaner(commands.Cog):
 
             except AOMStorageError:
 
-                self.events.pop(
-                    event_id,
-                    None
-                )
+                self.events.pop(event_id, None)
 
                 logger.exception(
                     "Veranstaltungsdatensatz konnte "
@@ -1069,24 +780,11 @@ class AOMPlaner(commands.Cog):
 
             try:
 
-                # =================================================
-                # 1. Veranstaltungskanal erstellen
-                # 2. Planungsthread erstellen
-                # 3. Rollenmitglieder hinzufügen
-                # =================================================
-
-                channel, thread = (
-                    await prepare_event_space(
-                        self,
-                        guild,
-                        event_data
-                    )
+                channel, thread = await prepare_event_space(
+                    self,
+                    guild,
+                    event_data
                 )
-
-                # =================================================
-                # 4. Abstimmungsübersicht veröffentlichen
-                # 5. Veranstaltung als aktiv speichern
-                # =================================================
 
                 await self.publish_event(
                     thread,
@@ -1096,29 +794,22 @@ class AOMPlaner(commands.Cog):
             except Exception:
 
                 logger.exception(
-                    "Veranstaltung konnte nicht "
-                    "vollständig erstellt werden | "
-                    "Event: %s",
+                    "Veranstaltung konnte nicht vollständig "
+                    "erstellt werden | Event: %s",
                     event_id
                 )
-
-                # Wenn die Nachricht bereits veröffentlicht
-                # wurde, aber das Speichern fehlgeschlagen
-                # ist, darf der Kanal nicht vorschnell
-                # entfernt werden.
 
                 if event_data.get("message_id"):
 
                     await interaction.edit_original_response(
                         content=(
-                            "Die Planungsübersicht wurde "
-                            "bereits veröffentlicht, konnte "
-                            "aber nicht vollständig "
-                            "gespeichert werden.\n\n"
+                            "Die Planungsübersicht wurde bereits "
+                            "veröffentlicht, konnte aber nicht "
+                            "vollständig gespeichert werden.\n\n"
                             "Bitte erstelle die Veranstaltung "
-                            "nicht erneut. Der AOM Planer "
-                            "kann die Übersicht beim "
-                            "nächsten Neustart wiederfinden."
+                            "nicht erneut. Der AOM Planer kann "
+                            "die Übersicht beim nächsten "
+                            "Neustart wiederfinden."
                         )
                     )
 
@@ -1134,8 +825,8 @@ class AOMPlaner(commands.Cog):
 
                     await interaction.edit_original_response(
                         content=(
-                            "Die Veranstaltung konnte "
-                            "nicht erstellt werden.\n\n"
+                            "Die Veranstaltung konnte nicht "
+                            "erstellt werden.\n\n"
                             "Bereits erstellte Kanäle "
                             "wurden wieder entfernt."
                         )
@@ -1157,8 +848,8 @@ class AOMPlaner(commands.Cog):
 
         logger.info(
             "Veranstaltung vollständig erstellt | "
-            "Name: %s | Event: %s | "
-            "Rolle: %s | TC: %s | Thread: %s",
+            "Name: %s | Event: %s | Rolle: %s | "
+            "TC: %s | Thread: %s",
             event_data["name"],
             event_id,
             event_data["audience_role_id"],
@@ -1166,20 +857,14 @@ class AOMPlaner(commands.Cog):
             event_data["thread_id"]
         )
 
-        # ====================================================
-        # PRIVATE STANDORTABFRAGE IM STARTING POINT
-        # ====================================================
-
         if not event_data.get("location_url"):
 
             try:
 
-                prompt_created = (
-                    await show_location_prompt(
-                        self,
-                        interaction,
-                        event_id
-                    )
+                prompt_created = await show_location_prompt(
+                    self,
+                    interaction,
+                    event_id
                 )
 
                 if prompt_created:
@@ -1189,26 +874,22 @@ class AOMPlaner(commands.Cog):
             except Exception:
 
                 logger.exception(
-                    "Private Standortabfrage konnte "
-                    "nicht erstellt werden | Event: %s",
+                    "Private Standortabfrage konnte nicht "
+                    "erstellt werden | Event: %s",
                     event_id
                 )
-
-        # Keine zusätzliche Erfolgsnachricht.
 
         try:
 
             await interaction.delete_original_response()
 
         except discord.NotFound:
-
             pass
 
         except discord.HTTPException:
 
             logger.warning(
-                "Temporäre Antwort konnte "
-                "nicht entfernt werden."
+                "Temporäre Antwort konnte nicht entfernt werden."
             )
 
         return True
@@ -1226,11 +907,9 @@ class AOMPlaner(commands.Cog):
             ):
 
                 if not is_managed_event(event_data):
-
                     continue
 
                 if event_data.get("status") != "creating":
-
                     continue
 
                 try:
@@ -1242,9 +921,7 @@ class AOMPlaner(commands.Cog):
 
                     if channel is not None:
 
-                        event_data[
-                            "chat_channel_id"
-                        ] = channel.id
+                        event_data["chat_channel_id"] = channel.id
 
                     thread = None
 
@@ -1257,35 +934,20 @@ class AOMPlaner(commands.Cog):
 
                     if (
                         thread is not None
-                        and event_data.get(
-                            "thread_members_initialized"
-                        )
+                        and event_data.get("thread_members_initialized")
                     ):
 
-                        event_data["channel_id"] = (
-                            thread.id
-                        )
+                        event_data["channel_id"] = thread.id
 
-                        message = (
-                            await self.find_event_message(
-                                thread,
-                                event_data
-                            )
+                        message = await self.find_event_message(
+                            thread,
+                            event_data
                         )
 
                         if message is not None:
 
-                            # Die Übersicht wurde bereits
-                            # veröffentlicht. Nur der letzte
-                            # Speicherschritt fehlte.
-
-                            event_data["message_id"] = (
-                                message.id
-                            )
-
-                            event_data["status"] = (
-                                "active"
-                            )
+                            event_data["message_id"] = message.id
+                            event_data["status"] = "active"
 
                             try:
 
@@ -1293,9 +955,7 @@ class AOMPlaner(commands.Cog):
 
                             except AOMStorageError:
 
-                                event_data["status"] = (
-                                    "creating"
-                                )
+                                event_data["status"] = "creating"
 
                                 raise
 
@@ -1307,12 +967,6 @@ class AOMPlaner(commands.Cog):
 
                             continue
 
-                    # Noch nicht veröffentlichte
-                    # Veranstaltungen werden bereinigt.
-                    #
-                    # Dadurch werden beim Neustart nicht
-                    # automatisch neue Einladungen ausgelöst.
-
                     await self.rollback_event_creation(
                         event_data
                     )
@@ -1320,14 +974,13 @@ class AOMPlaner(commands.Cog):
                 except Exception:
 
                     logger.exception(
-                        "Unvollständige Veranstaltung "
-                        "konnte nicht wiederhergestellt "
-                        "werden | Event: %s",
+                        "Unvollständige Veranstaltung konnte "
+                        "nicht wiederhergestellt werden | Event: %s",
                         event_id
                     )
 
     # ========================================================
-    # ABSTIMMUNGEN UND WÜNSCHE
+    # ABSTIMMUNGEN UND VORSCHLÄGE
     # ========================================================
 
     async def toggle_date_vote(
@@ -1384,7 +1037,6 @@ class AOMPlaner(commands.Cog):
         async with self.start_lock:
 
             if self.initialized:
-
                 return
 
             logger.info(
@@ -1393,24 +1045,13 @@ class AOMPlaner(commands.Cog):
 
             try:
 
-                # Unterbrochene Kanalerstellungen zuerst
-                # wiederherstellen oder bereinigen.
-
                 await self.recover_incomplete_events()
 
-                # Bestehende Veranstaltungen wiederherstellen.
-
                 await restore_events(self)
-
-                # Ausschließlich im Starting Point
-                # eine aktive Startnachricht bereitstellen.
 
                 await self.ensure_start_message(
                     STARTING_POINT_ID
                 )
-
-                # Alte Startbuttons deaktivieren,
-                # ohne bestehende Events zu verändern.
 
                 await self.disable_legacy_start_messages()
 
@@ -1424,8 +1065,8 @@ class AOMPlaner(commands.Cog):
             ):
 
                 logger.exception(
-                    "AOM Planer konnte nicht "
-                    "vollständig initialisiert werden."
+                    "AOM Planer konnte nicht vollständig "
+                    "initialisiert werden."
                 )
 
                 return
@@ -1442,12 +1083,6 @@ class AOMPlaner(commands.Cog):
             await self.cleanup.cleanup_expired_events()
 
 
-# ============================================================
-# EXTENSION LADEN
-# ============================================================
-
 async def setup(bot):
 
-    await bot.add_cog(
-        AOMPlaner(bot)
-    )
+    await bot.add_cog(AOMPlaner(bot))

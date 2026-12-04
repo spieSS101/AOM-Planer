@@ -199,8 +199,7 @@ class AOMPlaner(commands.Cog):
             title="AOM – Alcoholic Operations Management",
             description=(
                 "Gemeinsame Pläne organisieren, "
-                "passende Termine finden, "
-                "die Teilnahme abstimmen und "
+                "passende Termine finden und "
                 "benötigte Dinge koordinieren."
             ),
             color=discord.Color.dark_teal()

@@ -1,21 +1,21 @@
 
 import logging
+
 from copy import deepcopy
 
 import discord
 
 from aom_embeds import (
     create_event_layout,
-    WISH_CATEGORIES
+    get_interaction_event,
+    WISH_CATEGORIES,
+    CLEAR_VOTES_VALUE
 )
 
 from aom_storage import AOMStorageError
 
 
 logger = logging.getLogger(__name__)
-
-
-CLEAR_VOTES_VALUE = "__clear_votes__"
 
 
 # ============================================================
@@ -37,35 +37,32 @@ async def update_votes(
 
     async with planer.event_lock:
 
-        event_data = planer.events.get(event_id)
+        # ====================================================
+        # VERANSTALTUNG UND ZUGRIFF ÜBERPRÜFEN
+        # ====================================================
+
+        event_data = get_interaction_event(
+            planer,
+            interaction,
+            event_id,
+            require_event_message=True
+        )
 
         if event_data is None:
 
             await interaction.followup.send(
-                "Diese Veranstaltung existiert nicht mehr.",
+                "Diese Abstimmung ist nicht mehr verfügbar "
+                "oder du besitzt keine Zugriffsberechtigung.",
                 ephemeral=True
             )
-            return
 
-        if (
-            interaction.channel_id not in planer.channel_ids
-            or interaction.channel_id != event_data["channel_id"]
-            or interaction.message is None
-            or interaction.message.id != event_data["message_id"]
-            or planer.bot.user is None
-            or interaction.message.author.id != planer.bot.user.id
-            or planer.is_start_message(interaction.message)
-        ):
-
-            await interaction.followup.send(
-                "Diese Abstimmung ist ungültig.",
-                ephemeral=True
-            )
             return
 
         user_id = interaction.user.id
 
-        previous_data = deepcopy(event_data)
+        previous_data = deepcopy(
+            event_data
+        )
 
         selected = {
             str(value)
@@ -77,11 +74,17 @@ async def update_votes(
         # ====================================================
 
         # Stimmen werden grundsätzlich nur hinzugefügt.
+        #
         # Bereits vorhandene Stimmen bleiben erhalten.
+        #
         # Eine leere Auswahl verändert keine Stimmen.
-        # Nur die ausdrückliche Rücknahmeoption entfernt Stimmen.
+        #
+        # Nur die ausdrückliche Rücknahmeoption
+        # entfernt die eigenen Stimmen.
 
-        clear_votes = CLEAR_VOTES_VALUE in selected
+        clear_votes = (
+            CLEAR_VOTES_VALUE in selected
+        )
 
         if clear_votes:
 
@@ -89,10 +92,12 @@ async def update_votes(
 
         elif toggle_value is not None:
 
-            # Kompatibilität mit bisherigen Abstimmungsfunktionen.
-            # Auch hier werden Stimmen nur hinzugefügt.
+            # Kompatibilität mit bisherigen
+            # Abstimmungsfunktionen.
 
-            selected.add(str(toggle_value))
+            selected.add(
+                str(toggle_value)
+            )
 
         if not selected and not clear_votes:
 
@@ -106,11 +111,15 @@ async def update_votes(
 
         if category is None:
 
-            dates = event_data.get("dates", [])
+            dates = event_data.get(
+                "dates", []
+            )
 
             valid_values = set(dates)
 
-            if not selected.issubset(valid_values):
+            if not selected.issubset(
+                valid_values
+            ):
 
                 await interaction.followup.send(
                     "Mindestens ein ausgewählter Termin "
@@ -118,6 +127,7 @@ async def update_votes(
                     "Bitte stimme erneut ab.",
                     ephemeral=True
                 )
+
                 return
 
             date_votes = event_data.setdefault(
@@ -127,11 +137,13 @@ async def update_votes(
             for date in dates:
 
                 voters = date_votes.setdefault(
-                    date, []
+                    date,
+                    []
                 )
 
-                # Ausschließlich eigene Stimmen entfernen,
-                # wenn die Rücknahmeoption ausgewählt wurde.
+                # ============================================
+                # EIGENE TERMINSTIMMEN ZURÜCKNEHMEN
+                # ============================================
 
                 if clear_votes:
 
@@ -147,14 +159,17 @@ async def update_votes(
 
                     continue
 
-                # Neue Stimmen ergänzen.
-                # Bestehende Stimmen bleiben unverändert.
+                # ============================================
+                # NEUE TERMINSTIMMEN HINZUFÜGEN
+                # ============================================
 
                 if date in selected:
 
                     if user_id not in voters:
 
-                        voters.append(user_id)
+                        voters.append(
+                            user_id
+                        )
 
                         changed = True
 
@@ -170,6 +185,7 @@ async def update_votes(
                     "Diese Wunschkategorie ist ungültig.",
                     ephemeral=True
                 )
+
                 return
 
             wishes = event_data.get(
@@ -181,7 +197,9 @@ async def update_votes(
                 for wish in wishes
             }
 
-            if not selected.issubset(valid_values):
+            if not selected.issubset(
+                valid_values
+            ):
 
                 await interaction.followup.send(
                     "Mindestens ein ausgewählter Wunsch "
@@ -189,6 +207,7 @@ async def update_votes(
                     "Bitte stimme erneut ab.",
                     ephemeral=True
                 )
+
                 return
 
             for wish in wishes:
@@ -201,8 +220,9 @@ async def update_votes(
                     "votes", []
                 )
 
-                # Ausschließlich eigene Stimmen entfernen,
-                # wenn die Rücknahmeoption ausgewählt wurde.
+                # ============================================
+                # EIGENE WUNSCHSTIMMEN ZURÜCKNEHMEN
+                # ============================================
 
                 if clear_votes:
 
@@ -218,14 +238,17 @@ async def update_votes(
 
                     continue
 
-                # Neue Stimmen ergänzen.
-                # Doppelte Stimmen werden verhindert.
+                # ============================================
+                # NEUE WUNSCHSTIMMEN HINZUFÜGEN
+                # ============================================
 
                 if wish_id in selected:
 
                     if user_id not in voters:
 
-                        voters.append(user_id)
+                        voters.append(
+                            user_id
+                        )
 
                         changed = True
 
@@ -234,7 +257,7 @@ async def update_votes(
         # ====================================================
 
         # Wenn keine Stimme hinzugefügt oder entfernt wurde,
-        # ist keine Speicherung notwendig.
+        # ist keine erneute Speicherung notwendig.
 
         if not changed:
 
@@ -245,7 +268,9 @@ async def update_votes(
             )
 
             # Dropdown trotzdem zurücksetzen.
-            # Dadurch bleibt die Auswahl nicht sichtbar hängen.
+            #
+            # Dadurch bleibt die Auswahl nicht
+            # sichtbar im Dropdown hängen.
 
             try:
 
@@ -255,7 +280,13 @@ async def update_votes(
                     page=0
                 )
 
-                await interaction.message.edit(
+                message = await get_vote_message(
+                    planer,
+                    interaction,
+                    event_data
+                )
+
+                await message.edit(
                     view=layout,
                     allowed_mentions=(
                         discord.AllowedMentions.none()
@@ -271,13 +302,14 @@ async def update_votes(
 
                 logger.exception(
                     "Abstimmungsmenü konnte nicht "
-                    "zurückgesetzt werden."
+                    "zurückgesetzt werden | Event: %s",
+                    event_id
                 )
 
             return
 
         # ====================================================
-        # LAYOUT ERSTELLEN
+        # PLANUNGSÜBERSICHT VORBEREITEN
         # ====================================================
 
         try:
@@ -288,9 +320,20 @@ async def update_votes(
                 page=0
             )
 
+            message = await get_vote_message(
+                planer,
+                interaction,
+                event_data
+            )
+
             event_data["page"] = 0
 
-        except (ValueError, TypeError, KeyError):
+        except (
+            discord.HTTPException,
+            ValueError,
+            TypeError,
+            KeyError
+        ):
 
             event_data.clear()
 
@@ -299,8 +342,9 @@ async def update_votes(
             )
 
             logger.exception(
-                "Abstimmungslayout konnte nicht "
-                "erstellt werden."
+                "Abstimmung konnte nicht vorbereitet werden "
+                "| Event: %s",
+                event_id
             )
 
             await interaction.followup.send(
@@ -309,17 +353,21 @@ async def update_votes(
                 "Deine bisherigen Stimmen bleiben erhalten.",
                 ephemeral=True
             )
+
             return
 
         # ====================================================
-        # ABSTIMMUNG SPEICHERN
+        # ABSTIMMUNG DAUERHAFT SPEICHERN
         # ====================================================
 
         try:
 
             planer.save_events()
 
-        except (AOMStorageError, ValueError):
+        except (
+            AOMStorageError,
+            ValueError
+        ):
 
             event_data.clear()
 
@@ -328,7 +376,9 @@ async def update_votes(
             )
 
             logger.exception(
-                "Abstimmung konnte nicht gespeichert werden."
+                "Abstimmung konnte nicht gespeichert werden "
+                "| Event: %s",
+                event_id
             )
 
             await interaction.followup.send(
@@ -336,49 +386,142 @@ async def update_votes(
                 "gespeichert werden.",
                 ephemeral=True
             )
+
             return
 
         # ====================================================
-        # ÖFFENTLICHE VERANSTALTUNG AKTUALISIEREN
+        # PLANUNGSÜBERSICHT AKTUALISIEREN
         # ====================================================
 
         try:
 
-            await interaction.message.edit(
+            await message.edit(
                 view=layout,
                 allowed_mentions=(
                     discord.AllowedMentions.none()
                 )
             )
 
-        except (discord.HTTPException, ValueError):
+        except (
+            discord.HTTPException,
+            ValueError
+        ):
 
             logger.exception(
                 "Gespeicherte Abstimmung konnte "
-                "in Discord nicht angezeigt werden."
+                "in Discord nicht angezeigt werden "
+                "| Event: %s",
+                event_id
             )
 
             await interaction.followup.send(
                 "Deine Abstimmung wurde gespeichert, "
-                "aber die öffentliche Übersicht konnte "
+                "aber die Planungsübersicht konnte "
                 "nicht aktualisiert werden.",
                 ephemeral=True
             )
+
             return
+
+        # ====================================================
+        # ABSTIMMUNG PROTOKOLLIEREN
+        # ====================================================
 
         logger.info(
             "Abstimmung aktualisiert | "
             "Event: %s | "
             "Nutzer: %s | "
             "Kategorie: %s | "
+            "Personenkreis: %s | "
             "Aktion: %s",
             event_id,
             user_id,
             category or "dates",
+            event_data.get(
+                "audience_role_id",
+                "legacy"
+            ),
             "Stimmen entfernt"
             if clear_votes
             else "Stimmen hinzugefügt"
         )
+
+        # Keine zusätzliche Erfolgsnachricht.
+
+
+# ============================================================
+# ABSTIMMUNGSNACHRICHT ABRUFEN
+# ============================================================
+
+async def get_vote_message(
+    planer,
+    interaction,
+    event_data
+):
+
+    message = interaction.message
+
+    if (
+        message is None
+        or planer.bot.user is None
+        or message.author.id != planer.bot.user.id
+        or message.id != event_data.get("message_id")
+        or message.channel.id != event_data.get("channel_id")
+        or planer.is_start_message(message)
+    ):
+
+        raise ValueError(
+            "Ungültige Abstimmungsnachricht."
+        )
+
+    # Bei einer archivierten Planungsübersicht
+    # muss der Thread vor der Aktualisierung
+    # gegebenenfalls wieder aktiviert werden.
+
+    if (
+        isinstance(message.channel, discord.Thread)
+        and message.channel.archived
+    ):
+
+        from aom_location_edit import (
+            get_event_channel
+        )
+
+        channel = await get_event_channel(
+            planer,
+            event_data
+        )
+
+        message = await channel.fetch_message(
+            event_data["message_id"]
+        )
+
+    # Abschließende Überprüfung der Nachricht.
+
+    if (
+        message.author.id != planer.bot.user.id
+        or message.id != event_data.get("message_id")
+        or message.channel.id != event_data.get("channel_id")
+        or planer.is_start_message(message)
+    ):
+
+        raise ValueError(
+            "Ungültige Planungsübersicht."
+        )
+
+    if "audience_role_id" in event_data:
+
+        if not planer.is_event_message(
+            message,
+            event_data
+        ):
+
+            raise ValueError(
+                "Die Planungsübersicht konnte "
+                "nicht eindeutig zugeordnet werden."
+            )
+
+    return message
 
 
 # ============================================================
@@ -435,7 +578,9 @@ async def clear_date_votes(
         planer,
         interaction,
         event_id,
-        selected_values=[CLEAR_VOTES_VALUE]
+        selected_values=[
+            CLEAR_VOTES_VALUE
+        ]
     )
 
 
@@ -455,7 +600,9 @@ async def clear_wish_votes(
         interaction,
         event_id,
         category=category,
-        selected_values=[CLEAR_VOTES_VALUE]
+        selected_values=[
+            CLEAR_VOTES_VALUE
+        ]
     )
 
 

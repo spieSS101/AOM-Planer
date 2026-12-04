@@ -1,4 +1,3 @@
-
 import asyncio
 import logging
 import uuid
@@ -9,6 +8,7 @@ import discord
 from discord.ext import commands
 
 from aom_forms import open_event_creation, show_location_prompt
+from aom_groups import show_groups
 from aom_embeds import create_event_layout, WISH_CATEGORIES
 from aom_votes import toggle_date_vote, toggle_wish_vote
 from aom_wishes import open_wish_modal
@@ -53,6 +53,15 @@ class AOMStartView(discord.ui.View):
     async def create_event(self, interaction, button):
         await open_event_creation(self.planer, interaction)
 
+    @discord.ui.button(
+        label="Gruppen anzeigen",
+        emoji="👥",
+        style=discord.ButtonStyle.secondary,
+        custom_id="aom:show_groups"
+    )
+    async def show_groups(self, interaction, button):
+        await show_groups(self.planer, interaction)
+
 
 class AOMPlaner(commands.Cog):
 
@@ -70,7 +79,6 @@ class AOMPlaner(commands.Cog):
 
     @property
     def channel_ids(self):
-
         channels = set(LEGACY_CHANNEL_IDS)
 
         for event in self.events.values():
@@ -95,7 +103,6 @@ class AOMPlaner(commands.Cog):
 
     @property
     def event_chat_ids(self):
-
         return {
             event["chat_channel_id"]
             for event in self.events.values()
@@ -107,20 +114,15 @@ class AOMPlaner(commands.Cog):
         }
 
     async def cog_load(self):
-
         self.bot.add_view(AOMStartView(self))
-
         register_event_views(self)
         register_delete_request_views(self)
-
         self.cleanup.start()
 
     async def cog_unload(self):
-
         self.cleanup.stop()
 
     def save_events(self):
-
         save_events(self.events)
 
     # ========================================================
@@ -149,7 +151,6 @@ class AOMPlaner(commands.Cog):
             return
 
         try:
-
             await message.delete()
 
             logger.info(
@@ -163,7 +164,6 @@ class AOMPlaner(commands.Cog):
             pass
 
         except discord.HTTPException:
-
             logger.exception(
                 "Thread-Systemnachricht konnte nicht "
                 "entfernt werden | Nachricht: %s",
@@ -172,7 +172,6 @@ class AOMPlaner(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message):
-
         await self.remove_thread_system_message(message)
 
     # ========================================================
@@ -182,21 +181,16 @@ class AOMPlaner(commands.Cog):
     def iter_message_components(self, components):
 
         for component in components:
-
             yield component
 
             children = getattr(component, "children", [])
 
             if children:
-
-                yield from self.iter_message_components(
-                    children
-                )
+                yield from self.iter_message_components(children)
 
             accessory = getattr(component, "accessory", None)
 
             if accessory is not None:
-
                 yield accessory
 
     # ========================================================
@@ -208,12 +202,12 @@ class AOMPlaner(commands.Cog):
         return discord.Embed(
             title="AOM – Gemeinsame Veranstaltungsplanung",
             description=(
-                "Hier kannst du gemeinsame Treffen und Aktivitäten "
-                "organisieren. Für jede Veranstaltung wird automatisch "
-                "ein eigener Textkanal mit Planungsübersicht erstellt. "
-                "Dort können Termine abgestimmt, Teilnahmen koordiniert, "
-                "Vorschläge gesammelt und gemeinsame Absprachen "
-                "getroffen werden."
+                "Organisiere gemeinsame Treffen und Aktivitäten. "
+                "Für jede Veranstaltung wird automatisch ein eigener "
+                "Textkanal mit Planungsübersicht für Termine, Teilnahme, "
+                "Vorschläge und gemeinsame Absprachen erstellt.\n\n"
+                "Über „Gruppen anzeigen“ erhältst du eine Übersicht "
+                "deiner Gruppen und ihrer Mitglieder."
             ),
             color=discord.Color.dark_teal()
         )
@@ -240,7 +234,6 @@ class AOMPlaner(commands.Cog):
     ):
 
         if channel_id != STARTING_POINT_ID:
-
             raise ValueError(
                 "Startnachrichten dürfen ausschließlich "
                 "im Starting Point erstellt werden."
@@ -249,19 +242,14 @@ class AOMPlaner(commands.Cog):
         channel = self.bot.get_channel(channel_id)
 
         if channel is None:
-
-            channel = await self.bot.fetch_channel(
-                channel_id
-            )
+            channel = await self.bot.fetch_channel(channel_id)
 
         if not isinstance(channel, discord.TextChannel):
-
             raise ValueError(
                 "Der Starting Point ist kein Textchannel."
             )
 
         if channel.category_id != EVENT_CATEGORY_ID:
-
             raise ValueError(
                 "Der Starting Point befindet sich nicht "
                 "in der AOM-Veranstaltungskategorie."
@@ -310,14 +298,10 @@ class AOMPlaner(commands.Cog):
                 continue
 
             try:
-
                 channel = self.bot.get_channel(channel_id)
 
                 if channel is None:
-
-                    channel = await self.bot.fetch_channel(
-                        channel_id
-                    )
+                    channel = await self.bot.fetch_channel(channel_id)
 
                 if not isinstance(channel, discord.TextChannel):
                     continue
@@ -349,7 +333,6 @@ class AOMPlaner(commands.Cog):
                 continue
 
             except discord.HTTPException:
-
                 logger.warning(
                     "Alter Startbutton konnte nicht "
                     "deaktiviert werden | Kanal: %s",
@@ -393,13 +376,9 @@ class AOMPlaner(commands.Cog):
         if message_id:
 
             try:
-
-                message = await thread.fetch_message(
-                    message_id
-                )
+                message = await thread.fetch_message(message_id)
 
                 if self.is_event_message(message, event_data):
-
                     return message
 
                 raise ValueError(
@@ -415,18 +394,15 @@ class AOMPlaner(commands.Cog):
         async for message in thread.history(limit=None):
 
             if self.is_event_message(message, event_data):
-
                 matches.append(message)
 
         if len(matches) > 1:
-
             raise ValueError(
                 "Mehrere Veranstaltungsübersichten "
                 "wurden im selben Thread gefunden."
             )
 
         if matches:
-
             return matches[0]
 
         return None
@@ -485,7 +461,6 @@ class AOMPlaner(commands.Cog):
             return False
 
         try:
-
             await delete_event_space(self, event_data)
 
         except (
@@ -503,11 +478,9 @@ class AOMPlaner(commands.Cog):
             )
 
             try:
-
                 self.save_events()
 
             except AOMStorageError:
-
                 logger.exception(
                     "Unvollständige Veranstaltung "
                     "konnte nicht gespeichert werden."
@@ -518,13 +491,11 @@ class AOMPlaner(commands.Cog):
         removed = self.events.pop(event_id, None)
 
         try:
-
             self.save_events()
 
         except AOMStorageError:
 
             if removed is not None:
-
                 self.events[event_id] = removed
 
             logger.exception(
@@ -548,33 +519,27 @@ class AOMPlaner(commands.Cog):
     async def publish_event(self, thread, event_data):
 
         if event_data.get("status") != "creating":
-
             raise ValueError("Ungültiger Erstellungsstatus.")
 
         if not event_data.get("thread_members_initialized"):
-
             raise ValueError(
                 "Die Thread-Mitglieder wurden noch "
                 "nicht vollständig hinzugefügt."
             )
 
         if thread.id != event_data.get("channel_id"):
-
             raise ValueError("Ungültiger Planungsthread.")
 
         if thread.id != event_data.get("thread_id"):
-
             raise ValueError("Ungültige Threadzuordnung.")
 
         if thread.parent_id != event_data.get("chat_channel_id"):
-
             raise ValueError("Ungültiger Veranstaltungskanal.")
 
         if (
             self.bot.user is None
             or thread.owner_id != self.bot.user.id
         ):
-
             raise ValueError(
                 "Der Planungsthread gehört nicht zum AOM Planer."
             )
@@ -608,13 +573,10 @@ class AOMPlaner(commands.Cog):
         event_data["status"] = "active"
 
         try:
-
             self.save_events()
 
         except AOMStorageError:
-
             event_data["status"] = "creating"
-
             raise
 
         logger.info(
@@ -634,7 +596,6 @@ class AOMPlaner(commands.Cog):
     async def create_event(self, interaction, event_data):
 
         if not interaction.response.is_done():
-
             await interaction.response.defer(
                 ephemeral=True,
                 thinking=True
@@ -681,10 +642,7 @@ class AOMPlaner(commands.Cog):
         guild = interaction.guild
 
         try:
-
-            member = await guild.fetch_member(
-                interaction.user.id
-            )
+            member = await guild.fetch_member(interaction.user.id)
 
         except discord.HTTPException:
 
@@ -731,7 +689,6 @@ class AOMPlaner(commands.Cog):
                 if get_expiration_date(event_data) <= datetime.now(
                     timezone.utc
                 ):
-
                     raise ValueError(
                         "Die angegebenen Termine würden zur "
                         "sofortigen automatischen Löschung führen."
@@ -757,7 +714,6 @@ class AOMPlaner(commands.Cog):
             self.events[event_id] = event_data
 
             try:
-
                 self.save_events()
 
             except AOMStorageError:
@@ -816,9 +772,7 @@ class AOMPlaner(commands.Cog):
                     return True
 
                 rollback_successful = (
-                    await self.rollback_event_creation(
-                        event_data
-                    )
+                    await self.rollback_event_creation(event_data)
                 )
 
                 if rollback_successful:
@@ -868,7 +822,6 @@ class AOMPlaner(commands.Cog):
                 )
 
                 if prompt_created:
-
                     return True
 
             except Exception:
@@ -880,7 +833,6 @@ class AOMPlaner(commands.Cog):
                 )
 
         try:
-
             await interaction.delete_original_response()
 
         except discord.NotFound:
@@ -902,9 +854,7 @@ class AOMPlaner(commands.Cog):
 
         async with self.event_lock:
 
-            for event_id, event_data in list(
-                self.events.items()
-            ):
+            for event_id, event_data in list(self.events.items()):
 
                 if not is_managed_event(event_data):
                     continue
@@ -920,7 +870,6 @@ class AOMPlaner(commands.Cog):
                     )
 
                     if channel is not None:
-
                         event_data["chat_channel_id"] = channel.id
 
                     thread = None
@@ -950,13 +899,11 @@ class AOMPlaner(commands.Cog):
                             event_data["status"] = "active"
 
                             try:
-
                                 self.save_events()
 
                             except AOMStorageError:
 
                                 event_data["status"] = "creating"
-
                                 raise
 
                             logger.info(
@@ -967,9 +914,7 @@ class AOMPlaner(commands.Cog):
 
                             continue
 
-                    await self.rollback_event_creation(
-                        event_data
-                    )
+                    await self.rollback_event_creation(event_data)
 
                 except Exception:
 
@@ -1084,5 +1029,4 @@ class AOMPlaner(commands.Cog):
 
 
 async def setup(bot):
-
     await bot.add_cog(AOMPlaner(bot))

@@ -1,3 +1,4 @@
+ 
 
 import logging
 
@@ -8,22 +9,31 @@ import discord
 from discord.ext import tasks
 
 from aom_storage import AOMStorageError
-from aom_location_edit import delete_location_message
-from aom_threads import delete_event_thread
+
 from aom_forms import close_location_prompt
+
+from aom_threads import is_managed_event
+
 from aom_delete_requests import expire_delete_request
 
 
 logger = logging.getLogger(__name__)
+
 
 BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
 
 FALLBACK_DAYS = 21
 
 
+# ============================================================
+# ERSTELLUNGSZEITPUNKT ERMITTELN
+# ============================================================
+
 def get_creation_date(event_data):
 
-    created_at = event_data.get("created_at")
+    created_at = event_data.get(
+        "created_at"
+    )
 
     if created_at:
 
@@ -41,9 +51,11 @@ def get_creation_date(event_data):
             timezone.utc
         )
 
-    # Kompatibilität mit älteren Veranstaltungen
+    # Kompatibilität mit älteren Veranstaltungen.
 
-    message_id = event_data.get("message_id")
+    message_id = event_data.get(
+        "message_id"
+    )
 
     if message_id:
 
@@ -56,13 +68,19 @@ def get_creation_date(event_data):
     )
 
 
+# ============================================================
+# AUTOMATISCHEN LÖSCHZEITPUNKT BERECHNEN
+# ============================================================
+
 def get_expiration_date(event_data):
 
     valid_dates = []
 
     unknown_dates = False
 
-    for value in event_data.get("dates", []):
+    for value in event_data.get(
+        "dates", []
+    ):
 
         try:
 
@@ -71,14 +89,23 @@ def get_expiration_date(event_data):
                 "%d.%m.%Y"
             )
 
-            valid_dates.append(parsed_date)
+            valid_dates.append(
+                parsed_date
+            )
 
-        except (ValueError, TypeError):
+        except (
+            ValueError,
+            TypeError
+        ):
 
             unknown_dates = True
 
-    # Freitext oder keine erkennbaren Termine:
-    # Löschung nach 21 Tagen
+    # ========================================================
+    # FREITEXT ODER NICHT ERKENNBARE TERMINE
+    # ========================================================
+
+    # Sobald mindestens ein Termin nicht eindeutig
+    # erkannt wird, gilt die Löschfrist von 21 Tagen.
 
     if unknown_dates or not valid_dates:
 
@@ -87,14 +114,22 @@ def get_expiration_date(event_data):
             + timedelta(days=FALLBACK_DAYS)
         )
 
-    # Alle Termine sind eindeutig erkennbar:
-    # Löschung 48 Stunden nach Ende des letzten Tages
+    # ========================================================
+    # EINDEUTIG ERKENNBARE TERMINE
+    # ========================================================
 
-    latest_date = max(valid_dates)
+    # Löschung 48 Stunden nach Ablauf
+    # des spätesten vorgeschlagenen Tages.
+
+    latest_date = max(
+        valid_dates
+    )
 
     end_of_day = (
         latest_date + timedelta(days=1)
-    ).replace(tzinfo=BERLIN_TIMEZONE)
+    ).replace(
+        tzinfo=BERLIN_TIMEZONE
+    )
 
     return (
         end_of_day.astimezone(timezone.utc)
@@ -102,11 +137,19 @@ def get_expiration_date(event_data):
     )
 
 
+# ============================================================
+# AUTOMATISCHE VERANSTALTUNGSBEREINIGUNG
+# ============================================================
+
 class AOMCleanup:
 
     def __init__(self, planer):
 
         self.planer = planer
+
+    # ========================================================
+    # HINTERGRUNDPROZESS STARTEN
+    # ========================================================
 
     def start(self):
 
@@ -115,14 +158,23 @@ class AOMCleanup:
             self.cleanup_loop.start()
 
             logger.info(
-                "Automatische Veranstaltungsbereinigung gestartet."
+                "Automatische Veranstaltungsbereinigung "
+                "gestartet."
             )
+
+    # ========================================================
+    # HINTERGRUNDPROZESS BEENDEN
+    # ========================================================
 
     def stop(self):
 
         if self.cleanup_loop.is_running():
 
             self.cleanup_loop.cancel()
+
+    # ========================================================
+    # AUTOMATISCHE ÜBERPRÜFUNG
+    # ========================================================
 
     @tasks.loop(minutes=1)
     async def cleanup_loop(self):
@@ -134,15 +186,25 @@ class AOMCleanup:
 
         await self.planer.bot.wait_until_ready()
 
+    # ========================================================
+    # ABGELAUFENE VERANSTALTUNGEN ERMITTELN
+    # ========================================================
+
     async def cleanup_expired_events(self):
 
         if not self.planer.initialized:
 
             return
 
+        if not self.planer.bot.is_ready():
+
+            return
+
         async with self.planer.event_lock:
 
-            now = datetime.now(timezone.utc)
+            now = datetime.now(
+                timezone.utc
+            )
 
             for event_id, event_data in list(
                 self.planer.events.items()
@@ -150,28 +212,75 @@ class AOMCleanup:
 
                 try:
 
+                    # Sicherstellen, dass weiterhin
+                    # derselbe Datensatz verarbeitet wird.
+
+                    if self.planer.events.get(
+                        event_id
+                    ) is not event_data:
+
+                        continue
+
                     expiration_date = get_expiration_date(
                         event_data
                     )
+
+                    # Solange die Veranstaltung nicht
+                    # abgelaufen ist, passiert nichts.
 
                     if now < expiration_date:
 
                         continue
 
-                    request = event_data.get(
-                        "delete_request"
+                    # ========================================
+                    # LAUFENDE LÖSCHANFRAGEN BERÜCKSICHTIGEN
+                    # ========================================
+
+                    request = (
+                        event_data.get("delete_request")
+                        or {}
                     )
 
-                    if (
-                        request
-                        and request.get("status")
-                        == "processing"
-                    ):
+                    if request.get("status") == "processing":
 
                         # Eine genehmigte Löschanfrage
                         # wird bereits verarbeitet.
 
                         continue
+
+                    # ========================================
+                    # UNVOLLSTÄNDIGE VERANSTALTUNGEN
+                    # ========================================
+
+                    if is_managed_event(event_data):
+
+                        status = event_data.get(
+                            "status"
+                        )
+
+                        if status == "creating":
+
+                            await self.planer.rollback_event_creation(
+                                event_data
+                            )
+
+                            continue
+
+                        if status != "active":
+
+                            logger.warning(
+                                "Automatische Löschung verweigert "
+                                "| Unbekannter Status: %s "
+                                "| Event: %s",
+                                status,
+                                event_id
+                            )
+
+                            continue
+
+                    # ========================================
+                    # ABGELAUFENE VERANSTALTUNG LÖSCHEN
+                    # ========================================
 
                     await self.delete_expired_event(
                         event_id,
@@ -180,11 +289,19 @@ class AOMCleanup:
 
                 except Exception:
 
+                    # Ein Fehler bei einer Veranstaltung
+                    # darf nicht verhindern, dass andere
+                    # Veranstaltungen verarbeitet werden.
+
                     logger.exception(
                         "Fehler bei der automatischen "
-                        "Veranstaltungsbereinigung: %s",
+                        "Veranstaltungsbereinigung | Event: %s",
                         event_id
                     )
+
+    # ========================================================
+    # ABGELAUFENE VERANSTALTUNG LÖSCHEN
+    # ========================================================
 
     async def delete_expired_event(
         self,
@@ -192,178 +309,113 @@ class AOMCleanup:
         event_data
     ):
 
-        if (
-            event_data["channel_id"]
-            not in self.planer.channel_ids
-        ):
+        # Die Löschfunktionen werden erst hier importiert,
+        # um gegenseitige Modulabhängigkeiten zu vermeiden.
+
+        from aom_management import (
+            delete_managed_event_space,
+            delete_legacy_event_space
+        )
+
+        # Diese Funktion wird innerhalb
+        # des Event-Locks ausgeführt.
+
+        if self.planer.events.get(
+            event_id
+        ) is not event_data:
+
+            return False
+
+        if event_data.get("event_id") != event_id:
 
             logger.warning(
-                "Automatische Löschung verweigert: "
-                "Kanal nicht freigegeben | Event: %s",
+                "Automatische Löschung verweigert "
+                "| Ungültige Event-ID: %s",
                 event_id
             )
 
-            return
-
-        message = None
+            return False
 
         # ====================================================
-        # VERANSTALTUNGSNACHRICHT ÜBERPRÜFEN
+        # VERANSTALTUNGSSTRUKTUR LÖSCHEN
         # ====================================================
 
         try:
 
-            channel = self.planer.bot.get_channel(
-                event_data["channel_id"]
-            )
+            if is_managed_event(event_data):
 
-            if channel is None:
+                if event_data.get("status") != "active":
 
-                channel = await self.planer.bot.fetch_channel(
-                    event_data["channel_id"]
+                    raise ValueError(
+                        "Die Veranstaltung ist nicht aktiv."
+                    )
+
+                # Neue Kanalstruktur:
+                #
+                # Der gesamte Veranstaltungs-TC wird
+                # inklusive aller Threads und sämtlicher
+                # Chatnachrichten gelöscht.
+                #
+                # Die Löschfunktion überprüft vorher:
+                #
+                # - Discord-Server
+                # - Kategorie
+                # - Gespeicherte Kanal-ID
+                # - Eindeutige Event-ID im Kanalthema
+                # - Schutz permanenter Planungskanäle
+
+                await delete_managed_event_space(
+                    self.planer,
+                    event_data
                 )
 
-            if not isinstance(
-                channel, discord.TextChannel
-            ):
+            else:
 
-                logger.warning(
-                    "Ungültiger Veranstaltungskanal: %s",
-                    event_id
+                # Alte Kanalstruktur:
+                #
+                # Nur die Veranstaltungsnachricht,
+                # der zugehörige Chat-Thread und alte
+                # Standortnachrichten werden gelöscht.
+                #
+                # Der gemeinsame Planungskanal
+                # bleibt vollständig erhalten.
+
+                await delete_legacy_event_space(
+                    self.planer,
+                    event_data
                 )
 
-                return
+        except ValueError as error:
 
-            message = await channel.fetch_message(
-                event_data["message_id"]
+            logger.warning(
+                "Automatische Löschung verweigert "
+                "| Event: %s | Grund: %s",
+                event_id,
+                error
             )
 
-            if (
-                self.planer.bot.user is None
-                or message.author.id
-                != self.planer.bot.user.id
-            ):
-
-                logger.warning(
-                    "Automatische Löschung verweigert: "
-                    "Nachricht gehört nicht zum AOM Planer."
-                )
-
-                return
-
-            if self.planer.is_start_message(message):
-
-                logger.warning(
-                    "Automatische Löschung verweigert: "
-                    "Permanente Startnachricht erkannt."
-                )
-
-                return
-
-        except discord.NotFound:
-
-            message = None
-
-            logger.info(
-                "Abgelaufene Veranstaltungsnachricht "
-                "existiert bereits nicht mehr: %s",
-                event_id
-            )
-
-        except discord.HTTPException:
-
-            logger.exception(
-                "Abgelaufene Veranstaltung konnte "
-                "nicht geladen werden: %s",
-                event_id
-            )
-
-            return
-
-        # ====================================================
-        # ZUGEHÖRIGEN THREAD VOLLSTÄNDIG LÖSCHEN
-        # ====================================================
-
-        try:
-
-            await delete_event_thread(
-                self.planer,
-                event_data
-            )
+            return False
 
         except (
             discord.HTTPException,
-            ValueError,
+            discord.ClientException,
+            AOMStorageError,
             TypeError,
             KeyError
         ):
 
             logger.exception(
-                "Zugehöriger Veranstaltungsthread "
-                "konnte nicht gelöscht werden | Event: %s",
+                "Abgelaufene Veranstaltung konnte "
+                "nicht vollständig gelöscht werden "
+                "| Event: %s",
                 event_id
             )
 
             # Die Veranstaltung bleibt gespeichert.
             # Beim nächsten Durchlauf wird die
-            # Threadlöschung erneut versucht.
+            # Löschung erneut versucht.
 
-            return
-
-        # ====================================================
-        # ALTE STANDORTNACHRICHT ENTFERNEN
-        # ====================================================
-
-        try:
-
-            await delete_location_message(
-                self.planer,
-                event_data
-            )
-
-        except discord.NotFound:
-
-            event_data.pop(
-                "location_message_id",
-                None
-            )
-
-        except (
-            discord.HTTPException,
-            ValueError
-        ):
-
-            logger.exception(
-                "Zugehörige Standortnachricht konnte "
-                "nicht gelöscht werden | Event: %s",
-                event_id
-            )
-
-            return
-
-        # ====================================================
-        # ÖFFENTLICHE VERANSTALTUNGSNACHRICHT LÖSCHEN
-        # ====================================================
-
-        if message is not None:
-
-            try:
-
-                await message.delete()
-
-            except discord.NotFound:
-
-                pass
-
-            except discord.HTTPException:
-
-                logger.exception(
-                    "Abgelaufene Veranstaltungsnachricht "
-                    "konnte nicht gelöscht werden: %s",
-                    event_id
-                )
-
-                return
+            return False
 
         # ====================================================
         # PRIVATE STANDORTABFRAGE SCHLIESSEN
@@ -380,12 +432,13 @@ class AOMCleanup:
 
             logger.warning(
                 "Private Standortabfrage konnte "
-                "nicht geschlossen werden | Event: %s",
+                "nicht geschlossen werden "
+                "| Event: %s",
                 event_id
             )
 
         # ====================================================
-        # VERANSTALTUNGSDATEN DAUERHAFT ENTFERNEN
+        # VERANSTALTUNG AUS SPEICHERDATEI ENTFERNEN
         # ====================================================
 
         del self.planer.events[event_id]
@@ -396,18 +449,25 @@ class AOMCleanup:
 
         except AOMStorageError:
 
-            self.planer.events[event_id] = event_data
+            # Falls die Speicherung fehlschlägt,
+            # bleibt der Datensatz für einen weiteren
+            # Bereinigungsversuch erhalten.
+
+            self.planer.events[event_id] = (
+                event_data
+            )
 
             logger.exception(
-                "Automatische Löschung konnte "
-                "nicht gespeichert werden: %s",
+                "Automatische Veranstaltungslöschung "
+                "konnte nicht gespeichert werden "
+                "| Event: %s",
                 event_id
             )
 
-            return
+            return False
 
         # ====================================================
-        # OFFENE LÖSCHANFRAGEN SCHLIESSEN
+        # OFFENE LÖSCHANFRAGEN UNGÜLTIG MACHEN
         # ====================================================
 
         try:
@@ -421,15 +481,22 @@ class AOMCleanup:
 
             logger.exception(
                 "Offene Löschanfragen konnten "
-                "nicht geschlossen werden | Event: %s",
+                "nicht geschlossen werden "
+                "| Event: %s",
                 event_id
             )
 
+        # ====================================================
+        # AUTOMATISCHE LÖSCHUNG PROTOKOLLIEREN
+        # ====================================================
+
         logger.info(
-            "Veranstaltung inklusive Thread, "
-            "Threadnachrichten und zugehöriger "
-            "Standortnachricht automatisch gelöscht: "
-            "%s | ID: %s",
-            event_data["name"],
-            event_id
+            "Veranstaltung automatisch gelöscht | "
+            "Name: %s | Event: %s | "
+            "Neue Kanalstruktur: %s",
+            event_data.get("name"),
+            event_id,
+            is_managed_event(event_data)
         )
+
+        return True

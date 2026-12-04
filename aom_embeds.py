@@ -6,11 +6,7 @@ from copy import deepcopy
 
 import discord
 
-from aom_threads import (
-    get_thread_url,
-    is_managed_event
-)
-
+from aom_threads import get_thread_url, is_managed_event
 from aom_permissions import can_access_event
 
 
@@ -22,11 +18,6 @@ MAX_MESSAGE_TEXT = 4000
 
 CLEAR_VOTES_VALUE = "__clear_votes__"
 
-
-# ============================================================
-# DESIGN UND FESTE ABSTÄNDE
-# ============================================================
-
 SMALL_SPACE = "\n\n"
 MEDIUM_SPACE = "\n\u200b\n"
 LARGE_SPACE = "\n\u200b\n\u200b\n"
@@ -35,7 +26,6 @@ EXTRA_LARGE_SPACE = "\n\u200b\n\u200b\n\u200b\n"
 WISH_LINE_SPACE = "\n-# \u200b\n"
 
 EVENT_COLOR = discord.Colour.dark_teal()
-
 
 WEEKDAYS = (
     "Montag",
@@ -46,7 +36,6 @@ WEEKDAYS = (
     "Samstag",
     "Sonntag"
 )
-
 
 WISH_CATEGORIES = {
     "alcohol": "🍺 Alkohol",
@@ -60,69 +49,40 @@ WISH_CATEGORIES = {
 # ============================================================
 
 def format_date(date_string):
-
     try:
-
-        parsed = datetime.strptime(
-            date_string,
-            "%d.%m.%Y"
-        )
-
+        parsed = datetime.strptime(date_string, "%d.%m.%Y")
     except ValueError:
+        return discord.utils.escape_markdown(date_string)
 
-        return discord.utils.escape_markdown(
-            date_string
-        )
-
-    return (
-        f"{WEEKDAYS[parsed.weekday()]}, "
-        f"{date_string}"
-    )
+    return f"{WEEKDAYS[parsed.weekday()]}, {date_string}"
 
 
 def date_sort_key(value):
-
     try:
-
-        return (
-            0,
-            datetime.strptime(value, "%d.%m.%Y")
-        )
-
+        return (0, datetime.strptime(value, "%d.%m.%Y"))
     except ValueError:
-
         return (1, datetime.max)
 
 
 def date_button_key(value):
-
     try:
-
-        datetime.strptime(
-            value,
-            "%d.%m.%Y"
-        )
+        datetime.strptime(value, "%d.%m.%Y")
 
         if len(value) <= 10:
-
             return value
 
     except ValueError:
-
         pass
 
-    return sha256(
-        value.encode("utf-8")
-    ).hexdigest()[:32]
+    return sha256(value.encode("utf-8")).hexdigest()[:32]
 
 
 def get_deletion_date(event_data):
-
     from aom_cleanup import get_expiration_date
 
-    return get_expiration_date(
-        event_data
-    ).astimezone(BERLIN_TIMEZONE)
+    return get_expiration_date(event_data).astimezone(
+        BERLIN_TIMEZONE
+    )
 
 
 # ============================================================
@@ -135,50 +95,34 @@ def get_interaction_event(
     event_id,
     require_event_message=True
 ):
-
     event = planer.events.get(event_id)
 
     if event is None:
-
         return None
 
     if (
-        interaction.channel_id
-        not in planer.channel_ids
-        or interaction.channel_id
-        != event.get("channel_id")
+        interaction.channel_id not in planer.channel_ids
+        or interaction.channel_id != event.get("channel_id")
     ):
-
         return None
 
     if is_managed_event(event):
 
         if event.get("status") != "active":
-
             return None
 
         if (
-            interaction.guild_id
-            != event.get("guild_id")
-            or interaction.channel_id
-            != event.get("thread_id")
+            interaction.guild_id != event.get("guild_id")
+            or interaction.channel_id != event.get("thread_id")
         ):
-
             return None
 
-    if not can_access_event(
-        interaction.user,
-        event
-    ):
-
+    if not can_access_event(interaction.user, event):
         return None
 
-    request = event.get(
-        "delete_request"
-    ) or {}
+    request = event.get("delete_request") or {}
 
     if request.get("status") == "processing":
-
         return None
 
     if require_event_message:
@@ -192,7 +136,6 @@ def get_interaction_event(
             or message.author.id != planer.bot.user.id
             or planer.is_start_message(message)
         ):
-
             return None
 
     return event
@@ -209,7 +152,7 @@ def validate_layout_limits(layout):
     if component_count > MAX_MESSAGE_COMPONENTS:
 
         raise ValueError(
-            f"Das Komponentenlimit wurde überschritten "
+            "Das Komponentenlimit wurde überschritten "
             f"({component_count}/{MAX_MESSAGE_COMPONENTS})."
         )
 
@@ -222,15 +165,15 @@ def validate_layout_limits(layout):
     if text_length > MAX_MESSAGE_TEXT:
 
         raise ValueError(
-            "Das Textlimit der Veranstaltung "
-            "wurde überschritten "
-            f"({text_length}/{MAX_MESSAGE_TEXT} Zeichen). "
-            "Bitte kürze oder entferne bestehende Inhalte."
+            "Das Textlimit der Veranstaltung wurde "
+            f"überschritten ({text_length}/{MAX_MESSAGE_TEXT} "
+            "Zeichen). Bitte kürze oder entferne "
+            "bestehende Inhalte."
         )
 
 
 # ============================================================
-# PRIVATE STIMMENRÜCKNAHME
+# EIGENE STIMMEN ZURÜCKNEHMEN
 # ============================================================
 
 class AOMClearVotesView(discord.ui.View):
@@ -242,7 +185,6 @@ class AOMClearVotesView(discord.ui.View):
         user_id,
         categories
     ):
-
         super().__init__(timeout=300)
 
         self.planer = planer
@@ -306,9 +248,7 @@ class AOMClearVotesView(discord.ui.View):
 
         categories = list(self.select.values)
 
-        await interaction.response.defer(
-            thinking=False
-        )
+        await interaction.response.defer(thinking=False)
 
         async with self.planer.event_lock:
 
@@ -371,10 +311,8 @@ class AOMClearVotesView(discord.ui.View):
 
                 if (
                     self.planer.bot.user is None
-                    or message.author.id
-                    != self.planer.bot.user.id
-                    or message.channel.id
-                    != event["channel_id"]
+                    or message.author.id != self.planer.bot.user.id
+                    or message.channel.id != event["channel_id"]
                     or self.planer.is_start_message(message)
                 ):
 
@@ -407,15 +345,10 @@ class AOMClearVotesView(discord.ui.View):
 
                 await message.edit(
                     view=layout,
-                    allowed_mentions=(
-                        discord.AllowedMentions.none()
-                    )
+                    allowed_mentions=discord.AllowedMentions.none()
                 )
 
-            except (
-                discord.HTTPException,
-                ValueError
-            ):
+            except (discord.HTTPException, ValueError):
 
                 await interaction.followup.send(
                     "Deine Stimmen wurden zurückgenommen, "
@@ -429,16 +362,13 @@ class AOMClearVotesView(discord.ui.View):
         self.stop()
 
         try:
-
             await interaction.delete_original_response()
-
         except discord.HTTPException:
-
             pass
 
 
 # ============================================================
-# ÖFFENTLICHE VERANSTALTUNGSANSICHT
+# PLANUNGSÜBERSICHT
 # ============================================================
 
 class AOMEventLayout(discord.ui.LayoutView):
@@ -449,7 +379,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         event_data,
         page=0
     ):
-
         super().__init__(timeout=None)
 
         self.planer = planer
@@ -465,9 +394,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         self.add_item(self.container)
 
-        # Verfügbare Komponenten berechnen.
-        # Dekorative Abstände nur reduzieren,
-        # wenn das Discord-Limit erreicht wird.
+        # Bestehende Komponentenberechnung beibehalten.
 
         base = (
             1
@@ -506,10 +433,6 @@ class AOMEventLayout(discord.ui.LayoutView):
         self.build_wishes()
         self.build_management()
         self.build_footer()
-
-    # ========================================================
-    # ZENTRALE INTERAKTIONSBERECHTIGUNG
-    # ========================================================
 
     async def interaction_check(self, interaction):
 
@@ -588,7 +511,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
     # ========================================================
-    # KARTENLINKS UND STANDORTBEARBEITUNG
+    # KARTENLINKS
     # ========================================================
 
     def build_location(self):
@@ -602,23 +525,23 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         if google_url:
 
-            google_button = discord.ui.Button(
-                label="Google Maps",
-                style=discord.ButtonStyle.link,
-                url=google_url
+            buttons.append(
+                discord.ui.Button(
+                    label="Google Maps",
+                    style=discord.ButtonStyle.link,
+                    url=google_url
+                )
             )
-
-            buttons.append(google_button)
 
         if apple_url:
 
-            apple_button = discord.ui.Button(
-                label="Apple Karten",
-                style=discord.ButtonStyle.link,
-                url=apple_url
+            buttons.append(
+                discord.ui.Button(
+                    label="Apple Karten",
+                    style=discord.ButtonStyle.link,
+                    url=apple_url
+                )
             )
-
-            buttons.append(apple_button)
 
         location_button = discord.ui.Button(
             label=(
@@ -631,16 +554,12 @@ class AOMEventLayout(discord.ui.LayoutView):
                 if event.get("location_url")
                 else discord.ButtonStyle.danger
             ),
-            custom_id=(
-                f"aom:location:edit:{self.event_id}"
-            )
+            custom_id=f"aom:location:edit:{self.event_id}"
         )
 
         async def location_callback(interaction):
 
-            from aom_location_edit import (
-                open_location_modal
-            )
+            from aom_location_edit import open_location_modal
 
             await open_location_modal(
                 self.planer,
@@ -662,18 +581,9 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_thread(self):
 
-        # Bei neuen Veranstaltungen führt der Link
-        # zum übergeordneten Veranstaltungs-TC.
-        #
-        # Bei alten Veranstaltungen führt er weiterhin
-        # zum bisherigen Chat-Thread.
-
-        chat_url = get_thread_url(
-            self.event_data
-        )
+        chat_url = get_thread_url(self.event_data)
 
         if not chat_url:
-
             return
 
         chat_button = discord.ui.Button(
@@ -683,20 +593,28 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         self.container.add_item(
-            discord.ui.ActionRow(
-                chat_button
-            )
+            discord.ui.ActionRow(chat_button)
         )
 
     # ========================================================
-    # ORT, CHAT UND TERMINABSTIMMUNG
+    # TERMINABSTIMMUNG MIT RANKING
     # ========================================================
 
     def build_dates(self):
 
+        date_votes = self.event_data.get(
+            "date_votes", {}
+        )
+
+        # Meiste Stimmen zuerst.
+        # Bei Gleichstand chronologisch sortieren.
+
         dates = sorted(
             self.event_data["dates"],
-            key=date_sort_key
+            key=lambda date: (
+                -len(date_votes.get(date, [])),
+                date_sort_key(date)
+            )
         )
 
         location = discord.utils.escape_markdown(
@@ -741,19 +659,13 @@ class AOMEventLayout(discord.ui.LayoutView):
 
             return
 
-        date_votes = self.event_data.get(
-            "date_votes", {}
-        )
-
         lines = []
         options = []
         date_mapping = {}
 
         for date in dates:
 
-            votes = len(
-                date_votes.get(date, [])
-            )
+            votes = len(date_votes.get(date, []))
 
             formatted = format_date(date)
 
@@ -808,13 +720,11 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         select = discord.ui.Select(
-            placeholder="Termine auswählen",
+            placeholder="Für Termine abstimmen",
             min_values=1,
             max_values=len(options),
             options=options,
-            custom_id=(
-                f"aom:select:dates:{self.event_id}"
-            )
+            custom_id=f"aom:select:dates:{self.event_id}"
         )
 
         async def callback(interaction):
@@ -889,26 +799,20 @@ class AOMEventLayout(discord.ui.LayoutView):
             label=f"Zusagen · {len(attendees)}",
             emoji="✅",
             style=discord.ButtonStyle.success,
-            custom_id=(
-                f"aom:attendance:{self.event_id}"
-            )
+            custom_id=f"aom:attendance:{self.event_id}"
         )
 
         decline_button = discord.ui.Button(
             label=f"Absagen · {len(declined)}",
             emoji="❌",
             style=discord.ButtonStyle.danger,
-            custom_id=(
-                f"aom:decline:{self.event_id}"
-            )
+            custom_id=f"aom:decline:{self.event_id}"
         )
 
         participants_button = discord.ui.Button(
             label="Teilnehmer anzeigen",
             style=discord.ButtonStyle.secondary,
-            custom_id=(
-                f"aom:participants:{self.event_id}"
-            )
+            custom_id=f"aom:participants:{self.event_id}"
         )
 
         async def attendance_callback(interaction):
@@ -989,10 +893,10 @@ class AOMEventLayout(discord.ui.LayoutView):
         add_button = discord.ui.Button(
             label=f"+ {WISH_CATEGORIES[category]}",
             style=discord.ButtonStyle.success,
-            custom_id=(
-                f"aom:add:{self.event_id}:{category}"
-            )
+            custom_id=f"aom:add:{self.event_id}:{category}"
         )
+
+        # Plus-Button weiterhin direkt zum Eingabeformular.
 
         async def add_callback(interaction):
 
@@ -1005,9 +909,7 @@ class AOMEventLayout(discord.ui.LayoutView):
         add_button.callback = add_callback
 
         self.container.add_item(
-            discord.ui.ActionRow(
-                add_button
-            )
+            discord.ui.ActionRow(add_button)
         )
 
         lines = []
@@ -1019,9 +921,7 @@ class AOMEventLayout(discord.ui.LayoutView):
                 wish["name"]
             )
 
-            votes = len(
-                wish.get("votes", [])
-            )
+            votes = len(wish.get("votes", []))
 
             lines.append(
                 f"**{name}** · 👍 {votes}"
@@ -1046,14 +946,12 @@ class AOMEventLayout(discord.ui.LayoutView):
         else:
 
             empty_content = (
-                "*Noch keine Wünsche vorhanden.*"
+                "*Noch keine Vorschläge vorhanden.*"
             )
 
             if category != "other":
 
-                empty_content += (
-                    "\n\u200b\n\u200b"
-                )
+                empty_content += "\n\u200b\n\u200b"
 
             self.add_text(empty_content)
 
@@ -1074,7 +972,7 @@ class AOMEventLayout(discord.ui.LayoutView):
                 )
 
             select = discord.ui.Select(
-                placeholder="Wünsche auswählen",
+                placeholder="Vorschläge auswählen",
                 min_values=1,
                 max_values=len(options),
                 options=options,
@@ -1122,36 +1020,28 @@ class AOMEventLayout(discord.ui.LayoutView):
             label="Stimmen",
             emoji="👥",
             style=discord.ButtonStyle.secondary,
-            custom_id=(
-                f"aom:management:votes:{self.event_id}"
-            )
+            custom_id=f"aom:management:votes:{self.event_id}"
         )
 
         wishes_button = discord.ui.Button(
-            label="Wünsche",
+            label="Vorschläge",
             emoji="⚙️",
             style=discord.ButtonStyle.secondary,
-            custom_id=(
-                f"aom:management:wishes:{self.event_id}"
-            )
+            custom_id=f"aom:management:wishes:{self.event_id}"
         )
 
         edit_button = discord.ui.Button(
             label="Bearbeiten",
             emoji="✏️",
             style=discord.ButtonStyle.secondary,
-            custom_id=(
-                f"aom:management:time:{self.event_id}"
-            )
+            custom_id=f"aom:management:time:{self.event_id}"
         )
 
         delete_button = discord.ui.Button(
             label="Löschen",
             emoji="🗑️",
             style=discord.ButtonStyle.danger,
-            custom_id=(
-                f"aom:management:delete:{self.event_id}"
-            )
+            custom_id=f"aom:management:delete:{self.event_id}"
         )
 
         async def votes_callback(interaction):
@@ -1172,7 +1062,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
 
             if event is None:
-
                 return
 
             categories = [
@@ -1203,6 +1092,9 @@ class AOMEventLayout(discord.ui.LayoutView):
         async def wishes_callback(interaction):
 
             from aom_management import open_wish_management
+
+            # Die bestehende Vorschlagsverwaltung
+            # filtert nach den Löschberechtigungen.
 
             await open_wish_management(
                 self.planer,

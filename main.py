@@ -25,6 +25,7 @@ class AOMBot(commands.Bot):
     async def setup_hook(self):
         await self.load_extension("aom_planer")
         await self.load_extension("aom_channel_events")
+        await self.load_extension("aom_location_prompt")
 
 
 intents = discord.Intents.default()

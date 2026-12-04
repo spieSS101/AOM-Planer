@@ -29,8 +29,6 @@ EXTRA_LARGE_SPACE = "\n\u200b\n\u200b\n\u200b\n"
 
 WISH_LINE_SPACE = "\n-# \u200b\n"
 
-CATEGORY_EXTRA_SPACE = "\n-# \u200b"
-
 EVENT_COLOR = discord.Colour.dark_teal()
 
 
@@ -873,7 +871,6 @@ class AOMEventLayout(discord.ui.LayoutView):
 
                 empty_content += (
                     "\n\u200b\n\u200b"
-                    + CATEGORY_EXTRA_SPACE
                 )
 
             self.add_text(empty_content)
@@ -928,12 +925,6 @@ class AOMEventLayout(discord.ui.LayoutView):
             self.container.add_item(
                 discord.ui.ActionRow(select)
             )
-
-            if category != "other":
-
-                self.add_text(
-                    "-# \u200b"
-                )
 
     # ========================================================
     # VERWALTUNG
@@ -1112,26 +1103,6 @@ def create_event_layout(
         event_data,
         page=0
     )
-
-    # Zusätzliche Abstände nur beibehalten, wenn ausreichend
-    # Komponenten verfügbar sind.
-    if layout.total_children_count > MAX_MESSAGE_COMPONENTS:
-
-        for item in list(layout.container.children):
-
-            if (
-                isinstance(item, discord.ui.TextDisplay)
-                and item.content == "-# \u200b"
-            ):
-
-                layout.container.remove_item(item)
-
-                if (
-                    layout.total_children_count
-                    <= MAX_MESSAGE_COMPONENTS
-                ):
-
-                    break
 
     validate_layout_limits(layout)
 

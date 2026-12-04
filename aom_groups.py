@@ -44,7 +44,15 @@ def build_group_pages(roles, members):
 
         for member in group_members:
 
-            line = f"\n{member.mention}"
+            member_name = discord.utils.escape_markdown(
+                member.display_name
+            )
+
+            member_name = discord.utils.escape_mentions(
+                member_name
+            )
+
+            line = f"\n{member_name}"
 
             if len(block) + len(line) > 1800:
 

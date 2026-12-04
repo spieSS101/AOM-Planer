@@ -18,7 +18,6 @@ from aom_permissions import (
 
 logger = logging.getLogger(__name__)
 
-
 MAX_EVENT_NAME_LENGTH = 100
 MAX_DESCRIPTION_LENGTH = 500
 MAX_DATE_LENGTH = 100
@@ -40,18 +39,13 @@ def sort_dates(values):
     for value in values:
 
         try:
-
             parsed = datetime.strptime(
                 value,
                 "%d.%m.%Y"
             )
-
-            recognized.append(
-                (parsed, value)
-            )
+            recognized.append((parsed, value))
 
         except ValueError:
-
             unrecognized.append(value)
 
     recognized.sort(
@@ -79,13 +73,10 @@ def is_valid_creation_context(interaction):
 
 
 # ============================================================
-# ERSTELLUNG EINER VERANSTALTUNG STARTEN
+# VERANSTALTUNGSERSTELLUNG STARTEN
 # ============================================================
 
-async def open_event_creation(
-    planer,
-    interaction
-):
+async def open_event_creation(planer, interaction):
 
     if (
         not is_valid_creation_context(interaction)
@@ -100,7 +91,6 @@ async def open_event_creation(
             "im Starting Point erstellt werden.",
             ephemeral=True
         )
-
         return
 
     if not planer.initialized:
@@ -110,14 +100,9 @@ async def open_event_creation(
             "Bitte versuche es erneut.",
             ephemeral=True
         )
-
         return
 
-    roles = get_audience_roles(
-        interaction.user
-    )
-
-    # Keine AOM-Rolle vorhanden.
+    roles = get_audience_roles(interaction.user)
 
     if not roles:
 
@@ -126,11 +111,7 @@ async def open_event_creation(
             "deshalb keine Veranstaltung erstellen.",
             ephemeral=True
         )
-
         return
-
-    # Genau eine Rolle:
-    # Personenkreis automatisch auswählen.
 
     if len(roles) == 1:
 
@@ -142,11 +123,7 @@ async def open_event_creation(
                 guild_id=interaction.guild_id
             )
         )
-
         return
-
-    # Mehrere Rollen:
-    # Private Personenkreisauswahl anzeigen.
 
     view = AOMAudienceView(
         planer=planer,
@@ -156,10 +133,9 @@ async def open_event_creation(
 
     await interaction.response.send_message(
         content=(
-            "**👥 Personenkreis auswählen**"
-            "\n\n"
-            "Für welchen Personenkreis möchtest du "
-            "eine Veranstaltung erstellen?"
+            "**👥 Personenkreis auswählen**\n\n"
+            "Für welchen Personenkreis möchtest "
+            "du eine Veranstaltung erstellen?"
         ),
         view=view,
         ephemeral=True,
@@ -168,35 +144,25 @@ async def open_event_creation(
 
 
 # ============================================================
-# PRIVATE PERSONENKREISAUSWAHL
+# PERSONENKREISAUSWAHL
 # ============================================================
 
 class AOMAudienceView(discord.ui.View):
 
-    def __init__(
-        self,
-        planer,
-        interaction,
-        roles
-    ):
+    def __init__(self, planer, interaction, roles):
 
         super().__init__(timeout=300)
 
         self.planer = planer
-
         self.owner_id = interaction.user.id
-
         self.guild_id = interaction.guild_id
-
         self.source_interaction = interaction
 
         self.processing = False
-
         self.completed = False
 
         self.allowed_role_ids = {
-            role.id
-            for role in roles
+            role.id for role in roles
         }
 
         options = [
@@ -214,18 +180,11 @@ class AOMAudienceView(discord.ui.View):
             options=options
         )
 
-        self.role_select.callback = (
-            self.select_audience
-        )
+        self.role_select.callback = self.select_audience
 
-        self.add_item(
-            self.role_select
-        )
+        self.add_item(self.role_select)
 
-    async def interaction_check(
-        self,
-        interaction
-    ):
+    async def interaction_check(self, interaction):
 
         if interaction.user.id != self.owner_id:
 
@@ -233,7 +192,6 @@ class AOMAudienceView(discord.ui.View):
                 "Diese Auswahl gehört einem anderen Nutzer.",
                 ephemeral=True
             )
-
             return False
 
         if (
@@ -245,7 +203,6 @@ class AOMAudienceView(discord.ui.View):
                 "Diese Personenkreisauswahl ist ungültig.",
                 ephemeral=True
             )
-
             return False
 
         return True
@@ -278,15 +235,11 @@ class AOMAudienceView(discord.ui.View):
     async def on_timeout(self):
 
         self.completed = True
-
         self.stop()
 
         await self.remove_menu()
 
-    async def select_audience(
-        self,
-        interaction
-    ):
+    async def select_audience(self, interaction):
 
         if (
             self.completed
@@ -298,7 +251,6 @@ class AOMAudienceView(discord.ui.View):
                 "Diese Auswahl ist nicht mehr verfügbar.",
                 ephemeral=True
             )
-
             return
 
         self.processing = True
@@ -312,7 +264,6 @@ class AOMAudienceView(discord.ui.View):
                     "Personenkreis aus.",
                     ephemeral=True
                 )
-
                 return
 
             try:
@@ -327,12 +278,7 @@ class AOMAudienceView(discord.ui.View):
                     "Ungültiger Personenkreis.",
                     ephemeral=True
                 )
-
                 return
-
-            # Erneute Prüfung der tatsächlichen Rollen.
-            # Eine nachträglich entzogene Rolle darf
-            # nicht mehr ausgewählt werden.
 
             if (
                 role_id not in self.allowed_role_ids
@@ -347,7 +293,6 @@ class AOMAudienceView(discord.ui.View):
                     "Du besitzt diese AOM-Rolle nicht mehr.",
                     ephemeral=True
                 )
-
                 return
 
             if not self.planer.initialized:
@@ -356,7 +301,6 @@ class AOMAudienceView(discord.ui.View):
                     "Der AOM Planer ist noch nicht bereit.",
                     ephemeral=True
                 )
-
                 return
 
             await interaction.response.send_modal(
@@ -369,11 +313,7 @@ class AOMAudienceView(discord.ui.View):
             )
 
             self.completed = True
-
             self.stop()
-
-            # Die private Auswahl wird nach dem
-            # Öffnen des Formulars entfernt.
 
             await self.remove_menu()
 
@@ -412,7 +352,7 @@ class AOMAudienceView(discord.ui.View):
 
 
 # ============================================================
-# FORMULAR ZUR VERANSTALTUNGSERSTELLUNG
+# VERANSTALTUNGSFORMULAR
 # ============================================================
 
 class AOMEventModal(discord.ui.Modal):
@@ -431,15 +371,11 @@ class AOMEventModal(discord.ui.Modal):
         )
 
         self.on_complete = on_complete
-
         self.audience_role_id = audience_role_id
-
         self.user_id = user_id
-
         self.guild_id = guild_id
 
         self.processing = False
-
         self.completed = False
 
     event_name = discord.ui.TextInput(
@@ -469,9 +405,7 @@ class AOMEventModal(discord.ui.Modal):
 
     event_time = discord.ui.TextInput(
         label="Uhrzeit (optional)",
-        placeholder=(
-            "Kann auch später hinzugefügt werden"
-        ),
+        placeholder="Kann auch später hinzugefügt werden",
         max_length=MAX_TIME_LENGTH,
         required=False
     )
@@ -483,10 +417,7 @@ class AOMEventModal(discord.ui.Modal):
         required=True
     )
 
-    async def on_submit(
-        self,
-        interaction
-    ):
+    async def on_submit(self, interaction):
 
         if (
             not is_valid_creation_context(interaction)
@@ -498,23 +429,15 @@ class AOMEventModal(discord.ui.Modal):
                 "Dieses Erstellungsformular ist ungültig.",
                 ephemeral=True
             )
-
             return
 
-        if (
-            self.processing
-            or self.completed
-        ):
+        if self.processing or self.completed:
 
             await interaction.response.send_message(
                 "Diese Veranstaltung wird bereits verarbeitet.",
                 ephemeral=True
             )
-
             return
-
-        # Auch beim Absenden des Formulars wird
-        # die ausgewählte AOM-Rolle erneut geprüft.
 
         if not can_create_event(
             interaction.user,
@@ -526,7 +449,6 @@ class AOMEventModal(discord.ui.Modal):
                 "AOM-Rolle nicht mehr.",
                 ephemeral=True
             )
-
             return
 
         audience_role = interaction.guild.get_role(
@@ -540,8 +462,11 @@ class AOMEventModal(discord.ui.Modal):
                 "existiert nicht mehr.",
                 ephemeral=True
             )
-
             return
+
+        # ====================================================
+        # TERMINVORSCHLÄGE VALIDIEREN
+        # ====================================================
 
         lines = [
             line.strip()
@@ -558,7 +483,6 @@ class AOMEventModal(discord.ui.Modal):
                 "in eine eigene Zeile.",
                 ephemeral=True
             )
-
             return
 
         if len(self.dates.value) > 500:
@@ -567,11 +491,9 @@ class AOMEventModal(discord.ui.Modal):
                 "Die Terminvorschläge sind zu lang.",
                 ephemeral=True
             )
-
             return
 
         valid_dates = []
-
         seen_dates = set()
 
         for line in lines:
@@ -583,31 +505,24 @@ class AOMEventModal(discord.ui.Modal):
                     f"{MAX_DATE_LENGTH} Zeichen enthalten.",
                     ephemeral=True
                 )
-
                 return
 
             parsed_date = parse_date(line)
-
             normalized = parsed_date.casefold()
 
             if normalized not in seen_dates:
 
                 seen_dates.add(normalized)
-
-                valid_dates.append(
-                    parsed_date
-                )
+                valid_dates.append(parsed_date)
 
         # ====================================================
-        # NEUE VERANSTALTUNGSDATEN
+        # VERANSTALTUNGSDATEN
         # ====================================================
 
         event_data = {
             "name": self.event_name.value.strip(),
 
-            "description": (
-                self.description.value.strip()
-            ),
+            "description": self.description.value.strip(),
 
             "dates": sort_dates(valid_dates),
 
@@ -615,28 +530,15 @@ class AOMEventModal(discord.ui.Modal):
 
             "location": self.location.value.strip(),
 
-            # Ausgewählter Personenkreis
+            "audience_role_id": self.audience_role_id,
 
-            "audience_role_id": (
-                self.audience_role_id
-            ),
-
-            "audience_role_name": (
-                audience_role.name
-            ),
-
-            # Discord-Zuordnung
+            "audience_role_name": audience_role.name,
 
             "guild_id": interaction.guild_id,
 
             "creator_id": interaction.user.id,
 
-            "source_channel_id": (
-                interaction.channel_id
-            ),
-
-            # Wird nach der Thread-Erstellung
-            # durch die Planungsthread-ID ersetzt.
+            "source_channel_id": interaction.channel_id,
 
             "channel_id": interaction.channel_id,
 
@@ -648,15 +550,11 @@ class AOMEventModal(discord.ui.Modal):
 
             "thread_reference_message_id": None,
 
-            # Erstellungsstatus
-
             "status": "creating",
 
             "thread_members_initialized": False,
 
             "thread_member_failures": [],
-
-            # Kartenlinks
 
             "location_url": None,
 
@@ -670,13 +568,9 @@ class AOMEventModal(discord.ui.Modal):
 
             "location_pending": False,
 
-            # Teilnahme
-
             "attendees": [],
 
             "declined": [],
-
-            # Speicherung
 
             "created_at": (
                 datetime.now(timezone.utc).isoformat()
@@ -698,7 +592,6 @@ class AOMEventModal(discord.ui.Modal):
                 "Bitte fülle alle Pflichtfelder aus.",
                 ephemeral=True
             )
-
             return
 
         field_limits = {
@@ -718,8 +611,11 @@ class AOMEventModal(discord.ui.Modal):
                 "überschreitet die erlaubte Zeichenanzahl.",
                 ephemeral=True
             )
-
             return
+
+        # ====================================================
+        # VERANSTALTUNG ERSTELLEN
+        # ====================================================
 
         self.processing = True
 
@@ -730,13 +626,6 @@ class AOMEventModal(discord.ui.Modal):
                 thinking=True
             )
 
-            # Die Hauptlogik erstellt anschließend:
-            #
-            # 1. Veranstaltungskanal
-            # 2. Planungsthread
-            # 3. Thread-Mitgliedschaften
-            # 4. Veranstaltungsübersicht
-
             result = await self.on_complete(
                 interaction,
                 event_data
@@ -745,19 +634,18 @@ class AOMEventModal(discord.ui.Modal):
             if result:
 
                 self.completed = True
-
                 self.stop()
 
         except Exception:
 
             logger.exception(
-                "Veranstaltung konnte nicht "
-                "vollständig verarbeitet werden."
+                "Veranstaltung konnte nicht vollständig "
+                "verarbeitet werden."
             )
 
             error_message = (
-                "Bei der Veranstaltungserstellung "
-                "ist ein unerwarteter Fehler aufgetreten."
+                "Bei der Veranstaltungserstellung ist "
+                "ein unerwarteter Fehler aufgetreten."
                 "\n\n"
                 "Bitte prüfe zuerst, ob bereits ein "
                 "Veranstaltungskanal erstellt wurde."
@@ -802,98 +690,8 @@ class AOMEventModal(discord.ui.Modal):
 
 
 # ============================================================
-# URSPRÜNGLICHEN ERSTELLUNGSKANAL ERMITTELN
+# NEUE STANDORTABFRAGE VALIDIEREN
 # ============================================================
-
-def get_creation_channel_id(event_data):
-
-    # Bei neuen Veranstaltungen findet die private
-    # Standortabfrage weiterhin im Starting Point statt.
-
-    if "audience_role_id" in event_data:
-
-        return event_data.get(
-            "source_channel_id"
-        ) or STARTING_POINT_ID
-
-    # Bei alten Veranstaltungen befinden sich
-    # Formular und Übersicht im selben Textchannel.
-
-    return event_data.get(
-        "channel_id"
-    )
-
-
-# ============================================================
-# STANDORTABFRAGE VALIDIEREN
-# ============================================================
-
-def is_creation_prompt_context(
-    planer,
-    interaction,
-    event_data
-):
-
-    if event_data is None:
-
-        return False
-
-    if interaction.user.id != event_data.get(
-        "creator_id"
-    ):
-
-        return False
-
-    if interaction.channel_id != get_creation_channel_id(
-        event_data
-    ):
-
-        return False
-
-    guild_id = event_data.get(
-        "guild_id"
-    )
-
-    if (
-        guild_id is not None
-        and interaction.guild_id != guild_id
-    ):
-
-        return False
-
-    if "audience_role_id" in event_data:
-
-        if interaction.channel_id != STARTING_POINT_ID:
-
-            return False
-
-        if not can_access_event(
-            interaction.user,
-            event_data
-        ):
-
-            return False
-
-    else:
-
-        if interaction.channel_id not in planer.channel_ids:
-
-            return False
-
-    if event_data.get("status") == "creating":
-
-        return False
-
-    request = event_data.get(
-        "delete_request"
-    ) or {}
-
-    if request.get("status") == "processing":
-
-        return False
-
-    return True
-
 
 def is_location_prompt_context(
     planer,
@@ -902,321 +700,20 @@ def is_location_prompt_context(
     parent_view
 ):
 
-    if not is_creation_prompt_context(
+    from aom_location_prompt import (
+        is_location_prompt_context as validate
+    )
+
+    return validate(
         planer,
         interaction,
-        event_data
-    ):
-
-        return False
-
-    if parent_view is None:
-
-        return False
-
-    if (
-        parent_view.completed
-        or parent_view.is_finished()
-        or parent_view.event_id
-        != event_data.get("event_id")
-        or parent_view.creator_id
-        != interaction.user.id
-        or parent_view.channel_id
-        != interaction.channel_id
-    ):
-
-        return False
-
-    prompts = getattr(
-        planer,
-        "location_prompts",
-        {}
+        event_data,
+        parent_view
     )
 
-    if prompts.get(
-        parent_view.event_id
-    ) is not parent_view:
-
-        return False
-
-    return True
-
 
 # ============================================================
-# PRIVATE STANDORTABFRAGE
-# ============================================================
-
-class AOMLocationView(discord.ui.View):
-
-    def __init__(
-        self,
-        planer,
-        event_id,
-        creator_id,
-        channel_id,
-        prompt_interaction
-    ):
-
-        super().__init__(timeout=600)
-
-        self.planer = planer
-
-        self.event_id = event_id
-
-        self.creator_id = creator_id
-
-        self.channel_id = channel_id
-
-        self.prompt_interaction = prompt_interaction
-
-        self.prompt_message = None
-
-        self.completed = False
-
-        self.processing = False
-
-    async def interaction_check(
-        self,
-        interaction
-    ):
-
-        event_data = self.planer.events.get(
-            self.event_id
-        )
-
-        if not is_location_prompt_context(
-            self.planer,
-            interaction,
-            event_data,
-            self
-        ):
-
-            await interaction.response.send_message(
-                "Diese Standortabfrage ist "
-                "nicht mehr verfügbar.",
-                ephemeral=True
-            )
-
-            return False
-
-        return True
-
-    async def on_timeout(self):
-
-        await self.finish()
-
-    async def remove_prompt(self):
-
-        if self.prompt_message is None:
-
-            return
-
-        try:
-
-            await self.prompt_interaction.followup.delete_message(
-                self.prompt_message.id
-            )
-
-        except discord.NotFound:
-
-            self.prompt_message = None
-
-        except discord.HTTPException:
-
-            logger.warning(
-                "Private Standortabfrage konnte "
-                "nicht entfernt werden | Event: %s",
-                self.event_id
-            )
-
-            try:
-
-                await self.prompt_interaction.followup.edit_message(
-                    self.prompt_message.id,
-                    content=(
-                        "Diese Standortabfrage "
-                        "ist nicht mehr verfügbar."
-                    ),
-                    view=None
-                )
-
-            except discord.HTTPException:
-
-                logger.warning(
-                    "Private Standortabfrage konnte "
-                    "nicht deaktiviert werden | Event: %s",
-                    self.event_id
-                )
-
-        else:
-
-            self.prompt_message = None
-
-    async def finish(self):
-
-        self.completed = True
-
-        self.stop()
-
-        await self.remove_prompt()
-
-        prompts = getattr(
-            self.planer,
-            "location_prompts",
-            {}
-        )
-
-        if prompts.get(
-            self.event_id
-        ) is self:
-
-            prompts.pop(
-                self.event_id,
-                None
-            )
-
-    @discord.ui.button(
-        label="Link hinzufügen",
-        emoji="📍",
-        style=discord.ButtonStyle.primary
-    )
-    async def add_location(
-        self,
-        interaction,
-        button
-    ):
-
-        if (
-            self.completed
-            or self.processing
-            or self.is_finished()
-        ):
-
-            await interaction.response.send_message(
-                "Diese Standortabfrage ist "
-                "nicht mehr verfügbar.",
-                ephemeral=True
-            )
-
-            return
-
-        self.processing = True
-
-        try:
-
-            from aom_location_edit import (
-                open_location_prompt_modal
-            )
-
-            await open_location_prompt_modal(
-                self.planer,
-                interaction,
-                self.event_id,
-                self
-            )
-
-        except Exception:
-
-            logger.exception(
-                "Standortformular konnte "
-                "nicht geöffnet werden."
-            )
-
-            error_message = (
-                "Das Standortformular konnte "
-                "nicht geöffnet werden."
-                "\n\n"
-                "Du kannst den Standortlink weiterhin "
-                "direkt über die Planungsübersicht hinzufügen."
-            )
-
-            try:
-
-                if interaction.response.is_done():
-
-                    await interaction.followup.send(
-                        error_message,
-                        ephemeral=True
-                    )
-
-                else:
-
-                    await interaction.response.send_message(
-                        error_message,
-                        ephemeral=True
-                    )
-
-            except discord.HTTPException:
-
-                pass
-
-        finally:
-
-            self.processing = False
-
-    @discord.ui.button(
-        label="Später hinzufügen",
-        style=discord.ButtonStyle.secondary
-    )
-    async def skip_location(
-        self,
-        interaction,
-        button
-    ):
-
-        if (
-            self.completed
-            or self.processing
-            or self.is_finished()
-        ):
-
-            await interaction.response.send_message(
-                "Diese Standortabfrage ist "
-                "nicht mehr verfügbar.",
-                ephemeral=True
-            )
-
-            return
-
-        self.processing = True
-
-        try:
-
-            await interaction.response.defer()
-
-            await self.finish()
-
-        finally:
-
-            self.processing = False
-
-
-# ============================================================
-# PRIVATE STANDORTABFRAGE SCHLIESSEN
-# ============================================================
-
-async def close_location_prompt(
-    planer,
-    event_id
-):
-
-    prompts = getattr(
-        planer,
-        "location_prompts",
-        {}
-    )
-
-    view = prompts.get(event_id)
-
-    if view is None:
-
-        return
-
-    await view.finish()
-
-
-# ============================================================
-# PRIVATE STANDORTABFRAGE ANZEIGEN
+# STANDORTABFRAGE IM EVENT-TC ANZEIGEN
 # ============================================================
 
 async def show_location_prompt(
@@ -1225,100 +722,77 @@ async def show_location_prompt(
     event_id
 ):
 
-    await close_location_prompt(
+    from aom_location_prompt import (
+        show_location_prompt as show
+    )
+
+    return await show(
         planer,
+        interaction,
         event_id
     )
 
-    try:
 
-        await interaction.delete_original_response()
+# ============================================================
+# STANDORTABFRAGE DAUERHAFT SCHLIESSEN
+# ============================================================
 
-    except discord.NotFound:
+async def close_location_prompt(
+    planer,
+    event_id
+):
 
-        pass
+    from aom_location_prompt import (
+        OPEN,
+        MESSAGE,
+        DUE,
+        remove_prompt_message
+    )
 
-    except discord.HTTPException:
+    from aom_storage import AOMStorageError
 
-        logger.warning(
-            "Ursprüngliche Formularantwort konnte "
-            "nicht entfernt werden | Event: %s",
-            event_id
-        )
+    view = planer.location_prompts.get(event_id)
 
-        return False
+    event_data = planer.events.get(event_id)
 
-    async with planer.event_lock:
+    if view is not None:
 
-        event_data = planer.events.get(
-            event_id
-        )
+        await view.finish()
+        return
 
-        if not is_creation_prompt_context(
-            planer,
-            interaction,
-            event_data
-        ):
+    if event_data is None:
 
-            return False
+        return
 
-        if (
-            event_data.get("location_url")
-            or not event_data.get("message_id")
-        ):
+    # Auch ohne aktive View muss die Abfrage dauerhaft
+    # geschlossen werden können, beispielsweise nach
+    # einem Neustart oder einer Event-Löschung.
 
-            return False
+    if event_data.get(OPEN):
 
-        view = AOMLocationView(
-            planer=planer,
-            event_id=event_id,
-            creator_id=interaction.user.id,
-            channel_id=interaction.channel_id,
-            prompt_interaction=interaction
-        )
+        event_data[OPEN] = False
+
+        event_data.pop(DUE, None)
+
+        planer.save_events()
+
+    if event_data.get(MESSAGE):
 
         try:
 
-            view.prompt_message = await interaction.followup.send(
-                content=(
-                    "**📍 Möchtest du einen Standortlink hinzufügen?**"
-                    "\n\n"
-                    "Du kannst einen Link von **Google Maps** "
-                    "oder **Apple Karten** einfügen. "
-                    "Der Link für den jeweils anderen "
-                    "Kartendienst wird automatisch erstellt."
-                    "\n\n"
-                    "Alternativ kannst du den Standortlink "
-                    "auch nachträglich hinzufügen."
-                ),
-                view=view,
-                ephemeral=True,
-                wait=True,
-                allowed_mentions=(
-                    discord.AllowedMentions.none()
-                )
+            await remove_prompt_message(
+                planer,
+                event_data
             )
 
-            planer.location_prompts[
-                event_id
-            ] = view
-
-            logger.info(
-                "Private Standortabfrage erstellt | Event: %s",
-                event_id
-            )
-
-            return True
-
-        except discord.HTTPException:
-
-            view.stop()
+        except (
+            discord.HTTPException,
+            AOMStorageError,
+            ValueError
+        ):
 
             logger.exception(
-                "Private Standortabfrage konnte "
-                "nicht angezeigt werden | Event: %s",
+                "Standortabfrage wird erneut "
+                "bereinigt | Event: %s",
                 event_id
             )
-
-            return False
-

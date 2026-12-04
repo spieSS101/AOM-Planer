@@ -52,7 +52,7 @@ def build_group_pages(roles, members):
                 member_name
             )
 
-            line = f"\n{member_name}"
+            line = f"\n• {member_name}"
 
             if len(block) + len(line) > 1800:
 

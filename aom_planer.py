@@ -7,7 +7,10 @@ import uuid
 import discord
 from discord.ext import commands
 
-from aom_forms import AOMEventModal
+from aom_forms import (
+    AOMEventModal,
+    show_location_prompt
+)
 
 from aom_embeds import (
     create_event_layout,
@@ -69,7 +72,6 @@ class AOMStartView(discord.ui.View):
                 "AOM Planer freigegeben.",
                 ephemeral=True
             )
-
             return
 
         await interaction.response.send_modal(
@@ -123,69 +125,6 @@ class AOMPlaner(commands.Cog):
 
         save_events(self.events)
 
-    # ========================================================
-    # THREAD-SYSTEMNACHRICHTEN AUTOMATISCH ENTFERNEN
-    # ========================================================
-
-    async def remove_thread_system_message(
-        self,
-        message
-    ):
-
-        if self.bot.user is None:
-
-            return
-
-        if message.guild is None:
-
-            return
-
-        if message.channel.id not in self.channel_ids:
-
-            return
-
-        if message.author.id != self.bot.user.id:
-
-            return
-
-        if message.type != discord.MessageType.thread_created:
-
-            return
-
-        try:
-
-            await message.delete()
-
-            logger.info(
-                "Thread-Systemnachricht entfernt | "
-                "Kanal: %s | Nachricht: %s",
-                message.channel.id,
-                message.id
-            )
-
-        except discord.NotFound:
-
-            pass
-
-        except discord.HTTPException:
-
-            logger.exception(
-                "Thread-Systemnachricht konnte "
-                "nicht entfernt werden | Nachricht: %s",
-                message.id
-            )
-
-    @commands.Cog.listener()
-    async def on_message(self, message):
-
-        await self.remove_thread_system_message(
-            message
-        )
-
-    # ========================================================
-    # PERMANENTE STARTNACHRICHT
-    # ========================================================
-
     def create_start_embed(self):
 
         return discord.Embed(
@@ -238,7 +177,6 @@ class AOMPlaner(commands.Cog):
                 "Kanal %s ist kein Textkanal.",
                 channel_id
             )
-
             return
 
         async for message in channel.history(
@@ -256,7 +194,6 @@ class AOMPlaner(commands.Cog):
                     "Startnachricht aktualisiert: %s",
                     channel.name
                 )
-
                 return
 
         await channel.send(
@@ -268,10 +205,6 @@ class AOMPlaner(commands.Cog):
             "Startnachricht erstellt: %s",
             channel.name
         )
-
-    # ========================================================
-    # VERANSTALTUNG ERSTELLEN
-    # ========================================================
 
     async def create_event(
         self,
@@ -300,7 +233,6 @@ class AOMPlaner(commands.Cog):
                     "nicht erstellt werden."
                 )
             )
-
             return False
 
         event_id = uuid.uuid4().hex
@@ -367,7 +299,6 @@ class AOMPlaner(commands.Cog):
                         f"{error}"
                     )
                 )
-
                 return False
 
             try:
@@ -393,7 +324,6 @@ class AOMPlaner(commands.Cog):
                             "ist ungültig."
                         )
                     )
-
                     return False
 
                 message = await channel.send(
@@ -420,7 +350,6 @@ class AOMPlaner(commands.Cog):
                         "Bitte versuche es erneut."
                     )
                 )
-
                 return False
 
             event_data["message_id"] = message.id
@@ -453,12 +382,11 @@ class AOMPlaner(commands.Cog):
                         "dauerhaft gespeichert werden."
                     )
                 )
-
                 return False
 
             # Die Veranstaltung ist jetzt dauerhaft
             # gespeichert. Anschließend wird der
-            # zugehörige öffentliche Thread erstellt.
+            # zugehörige Thread erstellt.
 
             try:
 
@@ -537,11 +465,33 @@ class AOMPlaner(commands.Cog):
                     "nicht angezeigt werden."
                 )
 
+            # Die Fehlermeldung bleibt erhalten.
+            # Der Standortlink kann weiterhin über
+            # die Veranstaltung hinzugefügt werden.
+
             return True
 
-        # Keine private Standortabfrage.
-        # Keine zusätzliche Erfolgsnachricht.
-        # Die temporäre Antwort wird entfernt.
+        if not event_data.get("location_url"):
+
+            try:
+
+                prompt_created = await show_location_prompt(
+                    self,
+                    interaction,
+                    event_id
+                )
+
+                if prompt_created:
+
+                    return True
+
+            except Exception:
+
+                logger.exception(
+                    "Private Standortabfrage konnte "
+                    "nicht erstellt werden | Event: %s",
+                    event_id
+                )
 
         try:
 
@@ -559,10 +509,6 @@ class AOMPlaner(commands.Cog):
             )
 
         return True
-
-    # ========================================================
-    # ABSTIMMUNGEN UND WÜNSCHE
-    # ========================================================
 
     async def toggle_date_vote(
         self,
@@ -608,10 +554,6 @@ class AOMPlaner(commands.Cog):
             category
         )
 
-    # ========================================================
-    # BOT INITIALISIEREN
-    # ========================================================
-
     @commands.Cog.listener()
     async def on_ready(self):
 
@@ -626,7 +568,6 @@ class AOMPlaner(commands.Cog):
                 logger.warning(
                     "Keine AOM_CHANNEL_IDS konfiguriert."
                 )
-
                 return
 
             try:
@@ -639,7 +580,6 @@ class AOMPlaner(commands.Cog):
                     "Wiederherstellung der "
                     "Veranstaltungen fehlgeschlagen."
                 )
-
                 return
 
             all_channels_ready = True

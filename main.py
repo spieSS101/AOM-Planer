@@ -1,3 +1,4 @@
+
 import os
 import logging
 
@@ -26,6 +27,8 @@ class AOMBot(commands.Bot):
 
 
 intents = discord.Intents.default()
+
+intents.members = True
 
 bot = AOMBot(
     command_prefix="!",

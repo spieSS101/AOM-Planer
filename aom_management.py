@@ -1,5 +1,4 @@
 
-
 import logging
 from copy import deepcopy
 
@@ -23,33 +22,52 @@ from aom_location_edit import (
 from aom_forms import close_location_prompt
 from aom_threads import delete_event_thread
 
+import aom_permissions as permissions
+
+from aom_delete_requests import (
+    create_delete_request,
+    expire_delete_request,
+    get_request_guild,
+    get_request_member
+)
+
 
 logger = logging.getLogger(__name__)
 
 
-def is_admin(interaction):
+# ============================================================
+# BERECHTIGUNGEN
+# ============================================================
 
-    return (
-        isinstance(interaction.user, discord.Member)
-        and interaction.user.guild_permissions.administrator
-    )
+def is_admin(interaction):
+    return permissions.is_admin(interaction.user)
 
 
 def can_delete_event(interaction, event_data):
-
-    return (
-        interaction.user.id == event_data["creator_id"]
-        or is_admin(interaction)
+    return permissions.can_delete_event(
+        interaction.user,
+        event_data
     )
 
 
 def can_delete_wish(interaction, event_data, wish):
-
-    return (
-        interaction.user.id == wish["creator_id"]
-        or can_delete_event(interaction, event_data)
+    return permissions.can_delete_wish(
+        interaction.user,
+        event_data,
+        wish
     )
 
+
+def can_request_event_deletion(interaction, event_data):
+    return permissions.can_request_event_deletion(
+        interaction.user,
+        event_data
+    )
+
+
+# ============================================================
+# VERANSTALTUNG ERMITTELN
+# ============================================================
 
 def get_event(
     planer,
@@ -61,15 +79,12 @@ def get_event(
     event_data = planer.events.get(event_id)
 
     if event_data is None:
-
         return None
 
     if interaction.channel_id != event_data["channel_id"]:
-
         return None
 
     if event_data["channel_id"] not in planer.channel_ids:
-
         return None
 
     if require_event_message:
@@ -79,7 +94,6 @@ def get_event(
             or interaction.message.id
             != event_data["message_id"]
         ):
-
             return None
 
     return event_data
@@ -127,7 +141,6 @@ def split_content(content, limit=1900):
             )
 
         if split_at <= 0:
-
             split_at = limit
 
         chunks.append(
@@ -137,7 +150,6 @@ def split_content(content, limit=1900):
         content = content[split_at:].lstrip()
 
     if content:
-
         chunks.append(content)
 
     return chunks
@@ -168,7 +180,6 @@ def resolve_selected_wishes(
         key = (category, wish_id)
 
         if key in seen:
-
             continue
 
         seen.add(key)
@@ -217,6 +228,10 @@ def resolve_selected_wishes(
     return result
 
 
+# ============================================================
+# ABSTIMMUNGSTEILNEHMER ANZEIGEN
+# ============================================================
+
 async def show_votes(planer, interaction, event_id):
 
     await interaction.response.defer(
@@ -241,6 +256,7 @@ async def show_votes(planer, interaction, event_id):
                     "nicht mehr oder ist ungültig."
                 )
             )
+
             return
 
         lines = [
@@ -323,9 +339,7 @@ async def show_votes(planer, interaction, event_id):
 
     await interaction.edit_original_response(
         content=chunks[0],
-        allowed_mentions=(
-            discord.AllowedMentions.none()
-        )
+        allowed_mentions=discord.AllowedMentions.none()
     )
 
     for chunk in chunks[1:]:
@@ -333,11 +347,13 @@ async def show_votes(planer, interaction, event_id):
         await interaction.followup.send(
             chunk,
             ephemeral=True,
-            allowed_mentions=(
-                discord.AllowedMentions.none()
-            )
+            allowed_mentions=discord.AllowedMentions.none()
         )
 
+
+# ============================================================
+# PRIVATE VERWALTUNGSMENÜS
+# ============================================================
 
 class AOMPrivateView(discord.ui.View):
 
@@ -407,6 +423,7 @@ class AOMWishDeleteSelect(discord.ui.Select):
                 "Diese Veranstaltung existiert nicht mehr.",
                 ephemeral=True
             )
+
             return
 
         try:
@@ -423,6 +440,7 @@ class AOMWishDeleteSelect(discord.ui.Select):
                 str(error),
                 ephemeral=True
             )
+
             return
 
         count = len(wishes)
@@ -444,7 +462,6 @@ class AOMWishDeleteSelect(discord.ui.Select):
             ]
 
             if not category_wishes:
-
                 continue
 
             lines.append(f"**{title}**")
@@ -473,20 +490,13 @@ class AOMWishDeleteSelect(discord.ui.Select):
             selected_wishes=selected_wishes
         )
 
-        # Discord erlaubt maximal 2000 Zeichen
-        # in einer normalen Nachricht.
-        # Bei langen Wunschlisten wird die vollständige
-        # Bestätigung in einem Embed angezeigt.
-
         if len(content) <= 2000:
 
             await interaction.response.edit_message(
                 content=content,
                 embed=None,
                 view=view,
-                allowed_mentions=(
-                    discord.AllowedMentions.none()
-                )
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
         else:
@@ -500,6 +510,7 @@ class AOMWishDeleteSelect(discord.ui.Select):
                     "Bitte wähle weniger Wünsche gleichzeitig aus.",
                     ephemeral=True
                 )
+
                 return
 
             embed = discord.Embed(
@@ -512,9 +523,7 @@ class AOMWishDeleteSelect(discord.ui.Select):
                 content=None,
                 embed=embed,
                 view=view,
-                allowed_mentions=(
-                    discord.AllowedMentions.none()
-                )
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
         self.view.stop()
@@ -593,11 +602,9 @@ class AOMWishManagementView(AOMPrivateView):
                 )
 
             previous.callback = previous_callback
-
             following.callback = following_callback
 
             self.add_item(previous)
-
             self.add_item(following)
 
     async def change_page(self, interaction, page):
@@ -702,6 +709,7 @@ async def open_wish_management(
             "nicht mehr oder ist ungültig.",
             ephemeral=True
         )
+
         return
 
     wishes = get_deletable_wishes(
@@ -716,6 +724,7 @@ async def open_wish_management(
             "die du löschen darfst.",
             ephemeral=True
         )
+
         return
 
     view = AOMWishManagementView(
@@ -745,7 +754,7 @@ async def open_wish_management(
 
 
 # ============================================================
-# BESTÄTIGUNG DER LÖSCHUNG
+# BESTÄTIGUNG DER DIREKTEN LÖSCHUNG
 # ============================================================
 
 class AOMDeleteConfirmView(AOMPrivateView):
@@ -764,8 +773,6 @@ class AOMDeleteConfirmView(AOMPrivateView):
 
         self.planer = planer
         self.event_id = event_id
-
-        # Kompatibilität mit bisherigen Einzelaufrufen.
 
         if selected_wishes is not None:
 
@@ -798,6 +805,7 @@ class AOMDeleteConfirmView(AOMPrivateView):
                 "Die Löschung wird bereits verarbeitet.",
                 ephemeral=True
             )
+
             return
 
         self.processing = True
@@ -852,6 +860,7 @@ class AOMDeleteConfirmView(AOMPrivateView):
                 "Die Löschung wird bereits verarbeitet.",
                 ephemeral=True
             )
+
             return
 
         await interaction.response.defer()
@@ -868,6 +877,106 @@ class AOMDeleteConfirmView(AOMPrivateView):
 
         self.stop()
 
+
+# ============================================================
+# BESTÄTIGUNG EINER LÖSCHANFRAGE
+# ============================================================
+
+class AOMDeleteRequestConfirmView(AOMPrivateView):
+
+    def __init__(
+        self,
+        planer,
+        event_id,
+        user_id
+    ):
+
+        super().__init__(user_id)
+
+        self.planer = planer
+        self.event_id = event_id
+        self.processing = False
+
+    @discord.ui.button(
+        label="Löschung beantragen",
+        style=discord.ButtonStyle.danger
+    )
+    async def confirm(self, interaction, button):
+
+        if self.processing:
+
+            await interaction.response.send_message(
+                "Die Anfrage wird bereits verarbeitet.",
+                ephemeral=True
+            )
+
+            return
+
+        self.processing = True
+
+        try:
+
+            success = await create_delete_request(
+                self.planer,
+                interaction,
+                self.event_id
+            )
+
+            if success:
+
+                self.stop()
+
+                try:
+
+                    await interaction.message.delete()
+
+                except discord.HTTPException:
+
+                    try:
+
+                        await interaction.message.edit(
+                            view=None
+                        )
+
+                    except discord.HTTPException:
+
+                        pass
+
+        finally:
+
+            self.processing = False
+
+    @discord.ui.button(
+        label="Abbrechen",
+        style=discord.ButtonStyle.secondary
+    )
+    async def cancel(self, interaction, button):
+
+        if self.processing:
+
+            await interaction.response.send_message(
+                "Die Anfrage wird bereits verarbeitet.",
+                ephemeral=True
+            )
+
+            return
+
+        await interaction.response.defer()
+
+        try:
+
+            await interaction.delete_original_response()
+
+        except discord.HTTPException:
+
+            pass
+
+        self.stop()
+
+
+# ============================================================
+# LÖSCHMENÜ ÖFFNEN
+# ============================================================
 
 async def open_event_delete(
     planer,
@@ -889,41 +998,78 @@ async def open_event_delete(
             "nicht mehr oder ist ungültig.",
             ephemeral=True
         )
-        return
 
-    if not can_delete_event(
-        interaction,
-        event_data
-    ):
-
-        await interaction.response.send_message(
-            "Nur der Veranstalter und Administratoren "
-            "dürfen diese Veranstaltung löschen.",
-            ephemeral=True
-        )
         return
 
     event_name = discord.utils.escape_markdown(
         event_data["name"]
     )
 
-    await interaction.response.send_message(
-        "**Veranstaltung endgültig löschen?**\n\n"
-        f"**Veranstaltung:** {event_name}\n\n"
-        "Alle Termine, Wünsche, Stimmen, Zusagen, "
-        "Absagen und zugehörigen Standortnachrichten "
-        "werden ebenfalls gelöscht.\n\n"
-        "**Der zugehörige Thread wird inklusive "
-        "aller Nachrichten vollständig gelöscht.**",
-        view=AOMDeleteConfirmView(
-            planer,
-            event_id,
-            interaction.user.id
-        ),
-        ephemeral=True,
-        allowed_mentions=(
-            discord.AllowedMentions.none()
+    if can_delete_event(
+        interaction,
+        event_data
+    ):
+
+        await interaction.response.send_message(
+            "**Veranstaltung endgültig löschen?**\n\n"
+            f"**Veranstaltung:** {event_name}\n\n"
+            "Alle Termine, Wünsche, Stimmen, Zusagen, "
+            "Absagen und zugehörigen Standortnachrichten "
+            "werden ebenfalls gelöscht.\n\n"
+            "**Der zugehörige Thread wird inklusive "
+            "aller Nachrichten vollständig gelöscht.**",
+            view=AOMDeleteConfirmView(
+                planer,
+                event_id,
+                interaction.user.id
+            ),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none()
         )
+
+        return
+
+    if can_request_event_deletion(
+        interaction,
+        event_data
+    ):
+
+        request = event_data.get("delete_request")
+
+        if (
+            request
+            and request.get("status")
+            in ("pending", "processing")
+        ):
+
+            await interaction.response.send_message(
+                "Für diese Veranstaltung existiert "
+                "bereits eine offene Löschanfrage.",
+                ephemeral=True
+            )
+
+            return
+
+        await interaction.response.send_message(
+            "**Löschung beantragen?**\n\n"
+            f"**Veranstaltung:** {event_name}\n\n"
+            "Die Anfrage wird an den Ersteller "
+            "und alle Spieß-Mitglieder gesendet.",
+            view=AOMDeleteRequestConfirmView(
+                planer,
+                event_id,
+                interaction.user.id
+            ),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none()
+        )
+
+        return
+
+    await interaction.response.send_message(
+        "Du darfst diese Veranstaltung weder "
+        "löschen noch eine Löschung beantragen.",
+        ephemeral=True
     )
 
 
@@ -938,8 +1084,6 @@ async def delete_wish(
     category,
     wish_id
 ):
-
-    # Kompatibilität mit bisherigen Einzelaufrufen.
 
     return await delete_wishes(
         planer,
@@ -972,11 +1116,8 @@ async def delete_wishes(
                 "Diese Veranstaltung existiert nicht mehr.",
                 ephemeral=True
             )
-            return False
 
-        # Alle ausgewählten Wünsche und Berechtigungen
-        # werden vor der Löschung erneut überprüft.
-        # Ist eine Auswahl ungültig, wird nichts gelöscht.
+            return False
 
         try:
 
@@ -992,6 +1133,7 @@ async def delete_wishes(
                 str(error),
                 ephemeral=True
             )
+
             return False
 
         try:
@@ -1030,6 +1172,7 @@ async def delete_wishes(
                 "werden. Es wurden keine Wünsche gelöscht.",
                 ephemeral=True
             )
+
             return False
 
         previous_data = deepcopy(event_data)
@@ -1086,11 +1229,8 @@ async def delete_wishes(
                 "Die Wünsche konnten nicht gelöscht werden.",
                 ephemeral=True
             )
-            return False
 
-        # Alle Wünsche werden gemeinsam gespeichert.
-        # Bei einem Speicherfehler wird die vollständige
-        # vorherige Veranstaltung wiederhergestellt.
+            return False
 
         try:
 
@@ -1099,10 +1239,7 @@ async def delete_wishes(
         except AOMStorageError:
 
             event_data.clear()
-
-            event_data.update(
-                previous_data
-            )
+            event_data.update(previous_data)
 
             logger.exception(
                 "Wunschlöschung konnte nicht "
@@ -1114,6 +1251,7 @@ async def delete_wishes(
                 "nicht dauerhaft gelöscht werden.",
                 ephemeral=True
             )
+
             return False
 
         if layout is None:
@@ -1130,17 +1268,11 @@ async def delete_wishes(
 
             return True
 
-        # Die öffentliche Veranstaltung wird unabhängig
-        # von der Anzahl gelöschter Wünsche nur einmal
-        # aktualisiert.
-
         try:
 
             await message.edit(
                 view=layout,
-                allowed_mentions=(
-                    discord.AllowedMentions.none()
-                )
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
         except (
@@ -1174,7 +1306,7 @@ async def delete_wishes(
 
 
 # ============================================================
-# VOLLSTÄNDIGE VERANSTALTUNGS- UND THREADLÖSCHUNG
+# DIREKTE VERANSTALTUNGSLÖSCHUNG
 # ============================================================
 
 async def delete_event(
@@ -1183,7 +1315,9 @@ async def delete_event(
     event_id
 ):
 
-    await interaction.response.defer()
+    if not interaction.response.is_done():
+
+        await interaction.response.defer()
 
     async with planer.event_lock:
 
@@ -1199,6 +1333,7 @@ async def delete_event(
                 "Diese Veranstaltung existiert nicht mehr.",
                 ephemeral=True
             )
+
             return False
 
         if not can_delete_event(
@@ -1210,153 +1345,93 @@ async def delete_event(
                 "Du darfst diese Veranstaltung nicht löschen.",
                 ephemeral=True
             )
+
             return False
 
-        message = None
+        request = event_data.get("delete_request")
 
-        # Zunächst wird die öffentliche Nachricht
-        # überprüft, ohne sie bereits zu löschen.
-
-        try:
-
-            channel = await get_event_channel(
-                planer,
-                event_data
-            )
-
-            message = await channel.fetch_message(
-                event_data["message_id"]
-            )
-
-            if (
-                planer.bot.user is None
-                or message.author.id != planer.bot.user.id
-            ):
-
-                raise ValueError(
-                    "Die Nachricht gehört nicht zum AOM Planer."
-                )
-
-            if planer.is_start_message(message):
-
-                raise ValueError(
-                    "Die permanente Startnachricht "
-                    "darf nicht gelöscht werden."
-                )
-
-        except discord.NotFound:
-
-            message = None
-
-            logger.info(
-                "Veranstaltungsnachricht existiert "
-                "bereits nicht mehr: %s",
-                event_id
-            )
-
-        except ValueError as error:
-
-            logger.warning(
-                "Manuelle Löschung verweigert | "
-                "Event: %s | Grund: %s",
-                event_id,
-                error
-            )
-
-            await interaction.followup.send(
-                str(error),
-                ephemeral=True
-            )
-            return False
-
-        except discord.HTTPException:
-
-            logger.exception(
-                "Veranstaltungsnachricht konnte "
-                "nicht geladen werden."
-            )
-
-            await interaction.followup.send(
-                "Die Veranstaltung konnte nicht gelöscht werden.",
-                ephemeral=True
-            )
-            return False
-
-        # Der Thread wird vor der öffentlichen
-        # Veranstaltungsnachricht gelöscht.
-        # Dadurch bleibt die Veranstaltung bei einem
-        # Threadfehler weiterhin erreichbar.
-
-        try:
-
-            await delete_event_thread(
-                planer,
-                event_data
-            )
-
-        except (
-            discord.HTTPException,
-            ValueError,
-            TypeError,
-            KeyError
+        if (
+            request
+            and request.get("status") == "processing"
         ):
 
-            logger.exception(
-                "Veranstaltungsthread konnte nicht "
-                "gelöscht werden | Event: %s",
-                event_id
-            )
-
             await interaction.followup.send(
-                "Der zugehörige Thread konnte nicht "
-                "gelöscht werden.\n\n"
-                "Die Veranstaltung bleibt deshalb erhalten. "
-                "Bitte versuche es erneut.",
+                "Eine genehmigte Löschanfrage "
+                "wird bereits verarbeitet.",
                 ephemeral=True
             )
 
             return False
 
-        # Die Threadzuordnung wird nach erfolgreicher
-        # Threadlöschung dauerhaft aktualisiert.
+        return await delete_event_internal(
+            planer,
+            interaction,
+            event_id,
+            event_data,
+            approved_request=False
+        )
 
-        try:
 
-            planer.save_events()
+# ============================================================
+# GENEHMIGTE LÖSCHANFRAGE AUSFÜHREN
+# ============================================================
 
-        except AOMStorageError:
+async def delete_approved_event(
+    planer,
+    interaction,
+    event_id,
+    request_id
+):
 
-            logger.exception(
-                "Thread wurde gelöscht, aber die "
-                "Speicherdatei konnte nicht aktualisiert "
-                "werden | Event: %s",
-                event_id
-            )
+    if not interaction.response.is_done():
 
-            await interaction.followup.send(
-                "Der Thread wurde gelöscht, aber die "
-                "Speicherdatei konnte nicht aktualisiert "
-                "werden. Bitte versuche es erneut.",
-                ephemeral=True
-            )
+        await interaction.response.defer()
+
+    async with planer.event_lock:
+
+        event_data = planer.events.get(event_id)
+
+        if event_data is None:
 
             return False
 
-        # Alte Standortnachrichten werden ebenfalls
-        # vor der öffentlichen Veranstaltung entfernt.
+        if event_data["channel_id"] not in planer.channel_ids:
+
+            return False
+
+        request = event_data.get("delete_request")
+
+        if (
+            request is None
+            or request.get("request_id") != request_id
+            or request.get("status") != "processing"
+            or request.get("decided_by") != interaction.user.id
+        ):
+
+            return False
+
+        valid_message = any(
+            reference["user_id"] == interaction.user.id
+            and interaction.message is not None
+            and reference["message_id"] == interaction.message.id
+            and reference["channel_id"] == interaction.channel_id
+            for reference in request.get("messages", [])
+        )
+
+        if not valid_message:
+
+            return False
 
         try:
 
-            await delete_location_message(
+            guild = await get_request_guild(
                 planer,
                 event_data
             )
 
-        except discord.NotFound:
-
-            event_data.pop(
-                "location_message_id",
-                None
+            member = await get_request_member(
+                guild,
+                interaction.user.id
             )
 
         except (
@@ -1365,99 +1440,311 @@ async def delete_event(
         ):
 
             logger.exception(
-                "Zugehörige Standortnachricht konnte "
-                "nicht gelöscht werden | Event: %s",
-                event_id
+                "Genehmigungsberechtigung konnte "
+                "nicht geprüft werden."
+            )
+
+            return False
+
+        if (
+            member is None
+            or not permissions.can_decide_delete_request(
+                member,
+                event_data
+            )
+        ):
+
+            return False
+
+        return await delete_event_internal(
+            planer,
+            interaction,
+            event_id,
+            event_data,
+            approved_request=True
+        )
+
+
+# ============================================================
+# GEMEINSAME VERANSTALTUNGS- UND THREADLÖSCHUNG
+# ============================================================
+
+async def delete_event_internal(
+    planer,
+    interaction,
+    event_id,
+    event_data,
+    approved_request=False
+):
+
+    # Diese Funktion darf ausschließlich innerhalb
+    # des Event-Locks und nach Berechtigungsprüfung
+    # aufgerufen werden.
+
+    message = None
+
+    try:
+
+        channel = await get_event_channel(
+            planer,
+            event_data
+        )
+
+        message = await channel.fetch_message(
+            event_data["message_id"]
+        )
+
+        if (
+            planer.bot.user is None
+            or message.author.id != planer.bot.user.id
+        ):
+
+            raise ValueError(
+                "Die Nachricht gehört nicht zum AOM Planer."
+            )
+
+        if planer.is_start_message(message):
+
+            raise ValueError(
+                "Die permanente Startnachricht "
+                "darf nicht gelöscht werden."
+            )
+
+    except discord.NotFound:
+
+        message = None
+
+        logger.info(
+            "Veranstaltungsnachricht existiert "
+            "bereits nicht mehr: %s",
+            event_id
+        )
+
+    except ValueError as error:
+
+        logger.warning(
+            "Löschung verweigert | "
+            "Event: %s | Grund: %s",
+            event_id,
+            error
+        )
+
+        await interaction.followup.send(
+            str(error),
+            ephemeral=True
+        )
+
+        return False
+
+    except discord.HTTPException:
+
+        logger.exception(
+            "Veranstaltungsnachricht konnte "
+            "nicht geladen werden."
+        )
+
+        await interaction.followup.send(
+            "Die Veranstaltung konnte nicht gelöscht werden.",
+            ephemeral=True
+        )
+
+        return False
+
+    # Zuerst wird der vollständige Thread gelöscht.
+
+    try:
+
+        await delete_event_thread(
+            planer,
+            event_data
+        )
+
+    except (
+        discord.HTTPException,
+        ValueError,
+        TypeError,
+        KeyError
+    ):
+
+        logger.exception(
+            "Veranstaltungsthread konnte nicht "
+            "gelöscht werden | Event: %s",
+            event_id
+        )
+
+        await interaction.followup.send(
+            "Der zugehörige Thread konnte nicht "
+            "gelöscht werden.\n\n"
+            "Die Veranstaltung bleibt deshalb erhalten. "
+            "Bitte versuche es erneut.",
+            ephemeral=True
+        )
+
+        return False
+
+    # Threadzuordnung dauerhaft aktualisieren.
+
+    try:
+
+        planer.save_events()
+
+    except AOMStorageError:
+
+        logger.exception(
+            "Thread wurde gelöscht, aber die "
+            "Speicherdatei konnte nicht aktualisiert "
+            "werden | Event: %s",
+            event_id
+        )
+
+        await interaction.followup.send(
+            "Der Thread wurde gelöscht, aber die "
+            "Speicherdatei konnte nicht aktualisiert "
+            "werden. Bitte versuche es erneut.",
+            ephemeral=True
+        )
+
+        return False
+
+    # Alte Standortnachrichten entfernen.
+
+    try:
+
+        await delete_location_message(
+            planer,
+            event_data
+        )
+
+    except discord.NotFound:
+
+        event_data.pop(
+            "location_message_id",
+            None
+        )
+
+    except (
+        discord.HTTPException,
+        ValueError
+    ):
+
+        logger.exception(
+            "Zugehörige Standortnachricht konnte "
+            "nicht gelöscht werden | Event: %s",
+            event_id
+        )
+
+        await interaction.followup.send(
+            "Der Thread wurde entfernt, aber eine "
+            "zugehörige Standortnachricht konnte "
+            "nicht gelöscht werden.\n\n"
+            "Bitte versuche die Löschung erneut.",
+            ephemeral=True
+        )
+
+        return False
+
+    # Öffentliche Veranstaltung entfernen.
+
+    if message is not None:
+
+        try:
+
+            await message.delete()
+
+        except discord.NotFound:
+
+            pass
+
+        except discord.HTTPException:
+
+            logger.exception(
+                "Veranstaltungsnachricht konnte "
+                "nicht gelöscht werden."
             )
 
             await interaction.followup.send(
-                "Der Thread wurde entfernt, aber eine "
-                "zugehörige Standortnachricht konnte "
-                "nicht gelöscht werden.\n\n"
-                "Bitte versuche die Löschung erneut.",
+                "Der Thread wurde gelöscht, aber die "
+                "Veranstaltungsnachricht konnte nicht "
+                "entfernt werden. Bitte versuche es erneut.",
                 ephemeral=True
             )
 
             return False
 
-        # Erst nachdem der Thread und alte
-        # Standortnachrichten entfernt wurden,
-        # wird die Veranstaltung selbst gelöscht.
+    # Offene private Standortabfrage schließen.
 
-        if message is not None:
+    try:
 
-            try:
+        await close_location_prompt(
+            planer,
+            event_id
+        )
 
-                await message.delete()
+    except discord.HTTPException:
 
-            except discord.NotFound:
+        logger.warning(
+            "Private Standortabfrage konnte "
+            "nicht geschlossen werden | Event: %s",
+            event_id
+        )
 
-                pass
+    # Veranstaltung dauerhaft aus dem Speicher entfernen.
 
-            except discord.HTTPException:
+    del planer.events[event_id]
 
-                logger.exception(
-                    "Veranstaltungsnachricht konnte "
-                    "nicht gelöscht werden."
-                )
+    try:
 
-                await interaction.followup.send(
-                    "Der Thread wurde gelöscht, aber die "
-                    "Veranstaltungsnachricht konnte nicht "
-                    "entfernt werden. Bitte versuche es erneut.",
-                    ephemeral=True
-                )
+        planer.save_events()
 
-                return False
+    except AOMStorageError:
 
-        # Eine eventuell noch offene private
-        # Standortabfrage wird ebenfalls geschlossen.
+        planer.events[event_id] = event_data
+
+        logger.exception(
+            "Veranstaltung wurde in Discord gelöscht, "
+            "aber die Speicherdatei konnte nicht "
+            "aktualisiert werden."
+        )
+
+        await interaction.followup.send(
+            "Die Veranstaltung und der Thread "
+            "wurden gelöscht, aber die Speicherdatei "
+            "konnte nicht aktualisiert werden.",
+            ephemeral=True
+        )
+
+        return False
+
+    # Bei einer direkten Löschung werden eventuell
+    # offene Löschanfragen ungültig gemacht.
+    #
+    # Bei einer genehmigten Löschung übernimmt
+    # aom_delete_requests.py die Aktualisierung.
+
+    if not approved_request:
 
         try:
 
-            await close_location_prompt(
+            await expire_delete_request(
                 planer,
-                event_id
+                event_data
             )
 
-        except discord.HTTPException:
+        except Exception:
 
-            logger.warning(
-                "Private Standortabfrage konnte "
+            logger.exception(
+                "Offene Löschanfragen konnten "
                 "nicht geschlossen werden | Event: %s",
                 event_id
             )
 
-        del planer.events[event_id]
+    logger.info(
+        "Veranstaltung inklusive Thread und "
+        "Standortnachrichten dauerhaft gelöscht "
+        "| Event: %s | Nutzer: %s | Genehmigt: %s",
+        event_id,
+        interaction.user.id,
+        approved_request
+    )
 
-        try:
-
-            planer.save_events()
-
-        except AOMStorageError:
-
-            planer.events[event_id] = event_data
-
-            logger.exception(
-                "Veranstaltung wurde in Discord gelöscht, "
-                "aber die Speicherdatei konnte nicht "
-                "aktualisiert werden."
-            )
-
-            await interaction.followup.send(
-                "Die Veranstaltung und der Thread "
-                "wurden gelöscht, aber die Speicherdatei "
-                "konnte nicht aktualisiert werden.",
-                ephemeral=True
-            )
-            return False
-
-        logger.info(
-            "Veranstaltung inklusive Thread und "
-            "Standortnachrichten dauerhaft gelöscht "
-            "| Event: %s | Nutzer: %s",
-            event_id,
-            interaction.user.id
-        )
-
-        return True
+    return True

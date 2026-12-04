@@ -1,21 +1,42 @@
 
 import logging
+
 from copy import deepcopy
 from datetime import datetime, timezone
 
 import discord
 
-from aom_embeds import create_event_layout
-from aom_forms import (
-    MAX_EVENT_NAME_LENGTH, MAX_DESCRIPTION_LENGTH,
-    MAX_DATE_LENGTH, MAX_DATES, MAX_TIME_LENGTH,
-    MAX_LOCATION_LENGTH, sort_dates, close_location_prompt
+from aom_embeds import (
+    create_event_layout,
+    get_interaction_event
 )
+
+from aom_forms import (
+    MAX_EVENT_NAME_LENGTH,
+    MAX_DESCRIPTION_LENGTH,
+    MAX_DATE_LENGTH,
+    MAX_DATES,
+    MAX_TIME_LENGTH,
+    MAX_LOCATION_LENGTH,
+    sort_dates,
+    close_location_prompt
+)
+
 from aom_dates import parse_date
+
 from aom_permissions import can_edit_event
+
 from aom_storage import AOMStorageError
-from aom_threads import get_event_thread, get_thread_name
+
+from aom_threads import (
+    is_managed_event,
+    get_event_thread,
+    get_thread_name,
+    rename_event_chat
+)
+
 from aom_location_edit import get_event_channel
+
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +48,7 @@ FIELD_LIMITS = {
     "location": MAX_LOCATION_LENGTH
 }
 
+
 EDITABLE_FIELDS = (
     "name",
     "description",
@@ -34,6 +56,7 @@ EDITABLE_FIELDS = (
     "time",
     "location"
 )
+
 
 MAP_FIELDS = (
     "location_url",
@@ -52,8 +75,12 @@ def get_editable_data(event):
 
     return {
         "name": event.get("name") or "",
-        "description": event.get("description") or "",
-        "dates": list(event.get("dates", [])),
+        "description": (
+            event.get("description") or ""
+        ),
+        "dates": list(
+            event.get("dates", [])
+        ),
         "time": event.get("time") or "",
         "location": event.get("location") or ""
     }
@@ -84,6 +111,7 @@ def parse_event_dates(value, original_dates):
     }
 
     dates = []
+
     seen = set()
 
     for line in lines:
@@ -95,7 +123,9 @@ def parse_event_dates(value, original_dates):
                 f"{MAX_DATE_LENGTH} Zeichen enthalten."
             )
 
-        date = known.get(line.casefold())
+        date = known.get(
+            line.casefold()
+        )
 
         if date is None:
 
@@ -106,6 +136,7 @@ def parse_event_dates(value, original_dates):
         if key not in seen:
 
             seen.add(key)
+
             dates.append(date)
 
     return sort_dates(dates)
@@ -119,7 +150,9 @@ def preserve_date_votes(event, dates):
 
     previous = {}
 
-    for date, voters in event.get("date_votes", {}).items():
+    for date, voters in event.get(
+        "date_votes", {}
+    ).items():
 
         key = date.casefold()
 
@@ -131,7 +164,10 @@ def preserve_date_votes(event, dates):
 
     return {
         date: list(
-            previous.get(date.casefold(), [])
+            previous.get(
+                date.casefold(),
+                []
+            )
         )
         for date in dates
     }
@@ -145,7 +181,11 @@ def validate_data(data):
 
     if any(
         not data[field]
-        for field in ("name", "description", "location")
+        for field in (
+            "name",
+            "description",
+            "location"
+        )
     ):
 
         raise ValueError(
@@ -209,10 +249,14 @@ class AOMEventEditModal(discord.ui.Modal):
         )
 
         self.planer = planer
+
         self.event_id = event_id
+
         self.user_id = user_id
 
-        self.original = get_editable_data(event_data)
+        self.original = get_editable_data(
+            event_data
+        )
 
         self.original_maps = {
             key: event_data.get(key)
@@ -220,6 +264,8 @@ class AOMEventEditModal(discord.ui.Modal):
         }
 
         self.processing = False
+
+        self.completed = False
 
         date_text = "\n".join(
             self.original["dates"]
@@ -230,12 +276,20 @@ class AOMEventEditModal(discord.ui.Modal):
             len(date_text)
         )
 
+        # ====================================================
+        # VERANSTALTUNGSNAME
+        # ====================================================
+
         self.event_name = discord.ui.TextInput(
             label="Veranstaltungsname",
             default=self.original["name"],
             max_length=MAX_EVENT_NAME_LENGTH,
             required=True
         )
+
+        # ====================================================
+        # BESCHREIBUNG
+        # ====================================================
 
         self.description = discord.ui.TextInput(
             label="Beschreibung",
@@ -246,6 +300,10 @@ class AOMEventEditModal(discord.ui.Modal):
             required=True
         )
 
+        # ====================================================
+        # TERMINVORSCHLÄGE
+        # ====================================================
+
         self.dates = discord.ui.TextInput(
             label="Terminvorschläge",
             default=date_text,
@@ -255,6 +313,10 @@ class AOMEventEditModal(discord.ui.Modal):
             required=True
         )
 
+        # ====================================================
+        # UHRZEIT
+        # ====================================================
+
         self.event_time = discord.ui.TextInput(
             label="Uhrzeit (optional)",
             default=self.original["time"] or None,
@@ -262,6 +324,10 @@ class AOMEventEditModal(discord.ui.Modal):
             max_length=MAX_TIME_LENGTH,
             required=False
         )
+
+        # ====================================================
+        # VERANSTALTUNGSORT
+        # ====================================================
 
         self.location = discord.ui.TextInput(
             label="Ort",
@@ -284,6 +350,10 @@ class AOMEventEditModal(discord.ui.Modal):
 
             self.add_item(field)
 
+    # ========================================================
+    # FORMULAR ABSENDEN
+    # ========================================================
+
     async def on_submit(self, interaction):
 
         if interaction.user.id != self.user_id:
@@ -295,10 +365,39 @@ class AOMEventEditModal(discord.ui.Modal):
 
             return
 
-        if self.processing:
+        if (
+            self.processing
+            or self.completed
+        ):
 
             await interaction.response.send_message(
                 "Diese Änderung wird bereits verarbeitet.",
+                ephemeral=True
+            )
+
+            return
+
+        # Auch nach dem Öffnen des Formulars
+        # die aktuellen Zugriffsrechte überprüfen.
+
+        event = get_interaction_event(
+            self.planer,
+            interaction,
+            self.event_id,
+            require_event_message=False
+        )
+
+        if (
+            event is None
+            or not can_edit_event(
+                interaction.user,
+                event
+            )
+        ):
+
+            await interaction.response.send_message(
+                "Diese Veranstaltung ist nicht mehr verfügbar "
+                "oder du darfst sie nicht bearbeiten.",
                 ephemeral=True
             )
 
@@ -314,7 +413,9 @@ class AOMEventEditModal(discord.ui.Modal):
                     "Die Terminvorschläge sind zu lang."
                 )
 
-            if raw == "\n".join(self.original["dates"]):
+            if raw == "\n".join(
+                self.original["dates"]
+            ):
 
                 dates = list(
                     self.original["dates"]
@@ -328,11 +429,19 @@ class AOMEventEditModal(discord.ui.Modal):
                 )
 
             data = {
-                "name": self.event_name.value.strip(),
-                "description": self.description.value.strip(),
+                "name": (
+                    self.event_name.value.strip()
+                ),
+                "description": (
+                    self.description.value.strip()
+                ),
                 "dates": dates,
-                "time": self.event_time.value.strip(),
-                "location": self.location.value.strip()
+                "time": (
+                    self.event_time.value.strip()
+                ),
+                "location": (
+                    self.location.value.strip()
+                )
             }
 
             validate_data(data)
@@ -350,7 +459,7 @@ class AOMEventEditModal(discord.ui.Modal):
 
         try:
 
-            await update_event(
+            successful = await update_event(
                 self.planer,
                 interaction,
                 self.event_id,
@@ -358,6 +467,12 @@ class AOMEventEditModal(discord.ui.Modal):
                 data,
                 self.original_maps
             )
+
+            if successful:
+
+                self.completed = True
+
+                self.stop()
 
         except Exception:
 
@@ -367,7 +482,7 @@ class AOMEventEditModal(discord.ui.Modal):
                 self.event_id
             )
 
-            text = (
+            error_message = (
                 "Ein unerwarteter Fehler ist aufgetreten. "
                 "Bitte prüfe die Veranstaltungsübersicht."
             )
@@ -377,13 +492,13 @@ class AOMEventEditModal(discord.ui.Modal):
                 if interaction.response.is_done():
 
                     await interaction.edit_original_response(
-                        content=text
+                        content=error_message
                     )
 
                 else:
 
                     await interaction.response.send_message(
-                        text,
+                        error_message,
                         ephemeral=True
                     )
 
@@ -406,15 +521,14 @@ async def open_event_edit_modal(
     event_id
 ):
 
-    event = planer.events.get(event_id)
+    event = get_interaction_event(
+        planer,
+        interaction,
+        event_id,
+        require_event_message=True
+    )
 
-    if (
-        event is None
-        or interaction.channel_id not in planer.channel_ids
-        or interaction.channel_id != event["channel_id"]
-        or interaction.message is None
-        or interaction.message.id != event["message_id"]
-    ):
+    if event is None:
 
         await interaction.response.send_message(
             "Diese Veranstaltung ist nicht mehr verfügbar.",
@@ -423,7 +537,10 @@ async def open_event_edit_modal(
 
         return
 
-    if not can_edit_event(interaction.user, event):
+    if not can_edit_event(
+        interaction.user,
+        event
+    ):
 
         await interaction.response.send_message(
             "Du darfst diese Veranstaltung nicht bearbeiten.",
@@ -463,7 +580,27 @@ async def open_time_modal(
 # VERANSTALTUNGSCHAT UMBENENNEN
 # ============================================================
 
-async def rename_event_thread(planer, event):
+async def rename_event_thread(
+    planer,
+    event
+):
+
+    # Neue Veranstaltungen:
+    #
+    # Der Veranstaltungs-TC wird umbenannt.
+    # Der Planungsthread behält seinen festen Namen.
+
+    if is_managed_event(event):
+
+        return await rename_event_chat(
+            planer,
+            event
+        )
+
+    # Alte Veranstaltungen:
+    #
+    # Der bisherige Chat-Thread trägt weiterhin
+    # den Namen der Veranstaltung.
 
     thread = await get_event_thread(
         planer,
@@ -486,14 +623,18 @@ async def rename_event_thread(planer, event):
 
         thread = await thread.edit(
             archived=False,
-            reason="AOM-Veranstaltungsname geändert"
+            reason=(
+                "AOM-Veranstaltungsname geändert"
+            )
         )
 
     try:
 
         thread = await thread.edit(
             name=name,
-            reason="AOM-Veranstaltungsname geändert"
+            reason=(
+                "AOM-Veranstaltungsname geändert"
+            )
         )
 
     finally:
@@ -502,7 +643,9 @@ async def rename_event_thread(planer, event):
 
             await thread.edit(
                 archived=True,
-                reason="AOM: Archivstatus wiederherstellen"
+                reason=(
+                    "AOM: Archivstatus wiederherstellen"
+                )
             )
 
     return True
@@ -517,6 +660,10 @@ async def remove_response(interaction):
     try:
 
         await interaction.delete_original_response()
+
+    except discord.NotFound:
+
+        pass
 
     except discord.HTTPException:
 
@@ -550,13 +697,18 @@ async def update_event(
 
     async with planer.event_lock:
 
-        event = planer.events.get(event_id)
+        # ====================================================
+        # VERANSTALTUNG UND ZUGRIFF ÜBERPRÜFEN
+        # ====================================================
 
-        if (
-            event is None
-            or interaction.channel_id not in planer.channel_ids
-            or interaction.channel_id != event["channel_id"]
-        ):
+        event = get_interaction_event(
+            planer,
+            interaction,
+            event_id,
+            require_event_message=False
+        )
+
+        if event is None:
 
             await interaction.edit_original_response(
                 content=(
@@ -565,9 +717,12 @@ async def update_event(
                 )
             )
 
-            return
+            return False
 
-        if not can_edit_event(interaction.user, event):
+        if not can_edit_event(
+            interaction.user,
+            event
+        ):
 
             await interaction.edit_original_response(
                 content=(
@@ -576,7 +731,7 @@ async def update_event(
                 )
             )
 
-            return
+            return False
 
         if (
             event.get("delete_request") or {}
@@ -588,7 +743,11 @@ async def update_event(
                 )
             )
 
-            return
+            return False
+
+        # ====================================================
+        # GEÄNDERTE FELDER ERMITTELN
+        # ====================================================
 
         current = get_editable_data(event)
 
@@ -613,7 +772,7 @@ async def update_event(
                 )
             )
 
-            return
+            return False
 
         changed = [
             key
@@ -625,9 +784,11 @@ async def update_event(
 
             await remove_response(interaction)
 
-            return
+            return True
 
-        # Zwischenzeitlich aktualisierte Kartenlinks schützen.
+        # ====================================================
+        # ZEITGLEICH GEÄNDERTE KARTENLINKS SCHÜTZEN
+        # ====================================================
 
         if (
             "location" in changed
@@ -644,9 +805,14 @@ async def update_event(
                 )
             )
 
-            return
+            return False
+
+        # ====================================================
+        # NEUE VERANSTALTUNGSDATEN VORBEREITEN
+        # ====================================================
 
         previous = deepcopy(event)
+
         updated = deepcopy(event)
 
         for key in changed:
@@ -655,7 +821,13 @@ async def update_event(
                 new_data[key]
             )
 
-        # Stimmen bestehender Termine erhalten.
+        # ====================================================
+        # TERMINSTIMMEN ERHALTEN
+        # ====================================================
+
+        # Unveränderte Termine behalten ihre Stimmen.
+        # Neue Termine beginnen bei null Stimmen.
+        # Entfernte Termine verlieren ihre Stimmen.
 
         if "dates" in changed:
 
@@ -664,7 +836,9 @@ async def update_event(
                 updated["dates"]
             )
 
-        # Veraltete Kartenlinks bei geändertem Ort entfernen.
+        # ====================================================
+        # VERALTETE KARTENLINKS ENTFERNEN
+        # ====================================================
 
         if "location" in changed:
 
@@ -677,7 +851,9 @@ async def update_event(
 
         updated["page"] = 0
 
-        # Neue Daten und öffentliches Layout prüfen.
+        # ====================================================
+        # NEUE DATEN UND LAYOUT PRÜFEN
+        # ====================================================
 
         try:
 
@@ -702,7 +878,11 @@ async def update_event(
                 page=0
             )
 
-        except (ValueError, TypeError, KeyError) as error:
+        except (
+            ValueError,
+            TypeError,
+            KeyError
+        ) as error:
 
             await interaction.edit_original_response(
                 content=(
@@ -711,9 +891,11 @@ async def update_event(
                 )
             )
 
-            return
+            return False
 
-        # Vorhandene Veranstaltungsnachricht abrufen.
+        # ====================================================
+        # PLANUNGSÜBERSICHT ABRUFEN
+        # ====================================================
 
         try:
 
@@ -730,6 +912,8 @@ async def update_event(
                 planer.bot.user is None
                 or message.author.id != planer.bot.user.id
                 or message.channel.id != channel.id
+                or message.channel.id != event["channel_id"]
+                or message.id != event["message_id"]
                 or planer.is_start_message(message)
             ):
 
@@ -737,7 +921,28 @@ async def update_event(
                     "Ungültige Veranstaltungsnachricht."
                 )
 
-        except (discord.HTTPException, ValueError):
+            # Bei neuen Veranstaltungen zusätzlich
+            # die eindeutige Event-Zuordnung überprüfen.
+
+            if (
+                is_managed_event(event)
+                and not planer.is_event_message(
+                    message,
+                    event
+                )
+            ):
+
+                raise ValueError(
+                    "Die Planungsübersicht konnte "
+                    "nicht eindeutig identifiziert werden."
+                )
+
+        except (
+            discord.HTTPException,
+            ValueError,
+            TypeError,
+            KeyError
+        ):
 
             logger.exception(
                 "Veranstaltungsnachricht konnte "
@@ -751,11 +956,14 @@ async def update_event(
                 )
             )
 
-            return
+            return False
 
-        # Neue Angaben dauerhaft speichern.
+        # ====================================================
+        # NEUE ANGABEN DAUERHAFT SPEICHERN
+        # ====================================================
 
         event.clear()
+
         event.update(updated)
 
         try:
@@ -765,6 +973,7 @@ async def update_event(
         except AOMStorageError:
 
             event.clear()
+
             event.update(previous)
 
             logger.exception(
@@ -779,20 +988,28 @@ async def update_event(
                 )
             )
 
-            return
+            return False
 
-        # Öffentliche Übersicht aktualisieren.
+        # ====================================================
+        # PLANUNGSÜBERSICHT AKTUALISIEREN
+        # ====================================================
 
         try:
 
             await message.edit(
                 view=layout,
-                allowed_mentions=discord.AllowedMentions.none()
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
             )
 
-        except (discord.HTTPException, ValueError):
+        except (
+            discord.HTTPException,
+            ValueError
+        ):
 
             event.clear()
+
             event.update(previous)
 
             try:
@@ -801,7 +1018,12 @@ async def update_event(
 
             except AOMStorageError:
 
+                # Zuletzt erfolgreich gespeicherte
+                # Daten wieder in den Arbeitsspeicher
+                # übernehmen.
+
                 event.clear()
+
                 event.update(updated)
 
                 logger.exception(
@@ -817,7 +1039,7 @@ async def update_event(
                     )
                 )
 
-                return
+                return False
 
             logger.exception(
                 "Veranstaltungsübersicht konnte "
@@ -832,9 +1054,11 @@ async def update_event(
                 )
             )
 
-            return
+            return False
 
-        # Alte private Standortabfrage schließen.
+        # ====================================================
+        # ALTE PRIVATE STANDORTABFRAGE SCHLIESSEN
+        # ====================================================
 
         if "location" in changed:
 
@@ -857,35 +1081,55 @@ async def update_event(
                     "nicht geschlossen werden."
                 )
 
-        # Bestehenden Chat bei geändertem Namen umbenennen.
+        # ====================================================
+        # VERANSTALTUNGSCHAT UMBENENNEN
+        # ====================================================
 
-        if "name" in changed and event.get("thread_id"):
+        if "name" in changed:
 
-            try:
+            should_rename = (
+                is_managed_event(event)
+                or bool(event.get("thread_id"))
+            )
 
-                if not await rename_event_thread(planer, event):
+            if should_rename:
 
-                    warnings.append(
-                        "Der zugehörige Chat konnte "
-                        "nicht umbenannt werden."
+                try:
+
+                    renamed = await rename_event_thread(
+                        planer,
+                        event
                     )
 
-            except (
-                discord.HTTPException,
-                ValueError,
-                TypeError,
-                KeyError
-            ):
+                    if not renamed:
 
-                logger.exception(
-                    "Veranstaltungsthread konnte "
-                    "nicht umbenannt werden."
-                )
+                        warnings.append(
+                            "Der zugehörige Veranstaltungschat "
+                            "konnte nicht umbenannt werden."
+                        )
 
-                warnings.append(
-                    "Der zugehörige Chat konnte "
-                    "nicht vollständig aktualisiert werden."
-                )
+                except (
+                    discord.HTTPException,
+                    discord.ClientException,
+                    ValueError,
+                    TypeError,
+                    KeyError
+                ):
+
+                    logger.exception(
+                        "Veranstaltungschat konnte nicht "
+                        "umbenannt werden | Event: %s",
+                        event_id
+                    )
+
+                    warnings.append(
+                        "Der Veranstaltungschat konnte "
+                        "nicht vollständig aktualisiert werden."
+                    )
+
+        # ====================================================
+        # ÄNDERUNGEN PROTOKOLLIEREN
+        # ====================================================
 
         logger.info(
             "Veranstaltung bearbeitet | "
@@ -894,6 +1138,10 @@ async def update_event(
             interaction.user.id,
             ", ".join(changed)
         )
+
+    # ========================================================
+    # INTERAKTION ABSCHLIESSEN
+    # ========================================================
 
     if warnings:
 
@@ -906,7 +1154,11 @@ async def update_event(
 
     else:
 
+        # Keine zusätzliche Erfolgsnachricht.
+
         await remove_response(interaction)
+
+    return True
 
 
 # ============================================================
@@ -920,16 +1172,28 @@ async def update_event_time(
     new_time
 ):
 
-    event = planer.events.get(event_id)
+    event = get_interaction_event(
+        planer,
+        interaction,
+        event_id,
+        require_event_message=False
+    )
 
-    if event is None:
+    if (
+        event is None
+        or not can_edit_event(
+            interaction.user,
+            event
+        )
+    ):
 
         await interaction.response.send_message(
-            "Diese Veranstaltung existiert nicht mehr.",
+            "Diese Veranstaltung ist nicht verfügbar "
+            "oder du darfst sie nicht bearbeiten.",
             ephemeral=True
         )
 
-        return
+        return False
 
     original = get_editable_data(event)
 
@@ -942,7 +1206,7 @@ async def update_event_time(
         for key in MAP_FIELDS
     }
 
-    await update_event(
+    return await update_event(
         planer,
         interaction,
         event_id,

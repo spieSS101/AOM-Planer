@@ -7,9 +7,15 @@ from datetime import datetime, timezone
 import discord
 
 from aom_permissions import (
-    SPIESS_ROLE_ID,
     can_request_event_deletion,
     can_decide_delete_request
+)
+
+from aom_embeds import get_interaction_event
+
+from aom_threads import (
+    is_managed_event,
+    get_event_chat
 )
 
 from aom_storage import AOMStorageError
@@ -22,7 +28,11 @@ logger = logging.getLogger(__name__)
 # DARSTELLUNG DER LÖSCHANFRAGE
 # ============================================================
 
-def create_request_embed(event_data, request, status="pending"):
+def create_request_embed(
+    event_data,
+    request,
+    status="pending"
+):
 
     colors = {
         "pending": discord.Color.orange(),
@@ -57,9 +67,14 @@ def create_request_embed(event_data, request, status="pending"):
         inline=False
     )
 
+    channel_id = (
+        event_data.get("chat_channel_id")
+        or event_data["channel_id"]
+    )
+
     embed.add_field(
         name="Kanal",
-        value=f'<#{event_data["channel_id"]}>',
+        value=f"<#{channel_id}>",
         inline=False
     )
 
@@ -73,6 +88,10 @@ def create_request_embed(event_data, request, status="pending"):
 
     return embed
 
+
+# ============================================================
+# LINK ZUR PLANUNGSÜBERSICHT
+# ============================================================
 
 def get_event_url(event_data):
 
@@ -120,10 +139,12 @@ class AOMDeleteRequestView(discord.ui.View):
 
         open_event = discord.ui.Button(
             label="Veranstaltung öffnen",
+            style=discord.ButtonStyle.link,
             url=get_event_url(event_data)
         )
 
         approve.callback = self.approve_request
+
         reject.callback = self.reject_request
 
         self.add_item(approve)
@@ -187,37 +208,168 @@ async def get_request_member(guild, user_id):
         return None
 
 
-async def collect_request_recipients(guild, event_data):
+# ============================================================
+# GENEHMIGUNGSBERECHTIGTE EMPFÄNGER ERMITTELN
+# ============================================================
+
+async def collect_request_recipients(
+    guild,
+    event_data,
+    channel=None
+):
 
     recipients = set()
 
-    creator = await get_request_member(
-        guild,
-        event_data["creator_id"]
-    )
-
-    if creator is not None and not creator.bot:
-
-        recipients.add(creator.id)
-
-    async for member in guild.fetch_members(limit=None):
+    async for member in guild.fetch_members(
+        limit=None
+    ):
 
         if member.bot:
 
             continue
 
-        if any(
-            role.id == SPIESS_ROLE_ID
-            for role in member.roles
+        # Ersteller oder Spieß.
+        #
+        # Bei neuen Veranstaltungen wird dabei
+        # zusätzlich der Personenkreis geprüft.
+
+        if not can_decide_delete_request(
+            member,
+            event_data
         ):
 
-            recipients.add(member.id)
+            continue
+
+        if (
+            channel is not None
+            and not channel.permissions_for(
+                member
+            ).view_channel
+        ):
+
+            continue
+
+        recipients.add(member.id)
 
     return sorted(recipients)
 
 
 # ============================================================
-# LÖSCHANFRAGE ERSTELLEN UND VERSENDEN
+# VERANSTALTUNGSSTATUS PRÜFEN
+# ============================================================
+
+def is_valid_request_event(
+    planer,
+    event_data
+):
+
+    if event_data is None:
+
+        return False
+
+    if event_data.get("channel_id") not in planer.channel_ids:
+
+        return False
+
+    if not event_data.get("message_id"):
+
+        return False
+
+    if is_managed_event(event_data):
+
+        if event_data.get("status") != "active":
+
+            return False
+
+        if (
+            event_data.get("channel_id")
+            != event_data.get("thread_id")
+        ):
+
+            return False
+
+    return True
+
+
+# ============================================================
+# URSPRÜNGLICHE DIREKTNACHRICHT VALIDIEREN
+# ============================================================
+
+def is_valid_request_interaction(
+    planer,
+    interaction,
+    request
+):
+
+    if interaction.guild is not None:
+
+        return False
+
+    message = interaction.message
+
+    if (
+        message is None
+        or planer.bot.user is None
+        or message.author.id != planer.bot.user.id
+    ):
+
+        return False
+
+    if interaction.user.id not in request.get(
+        "recipient_ids", []
+    ):
+
+        return False
+
+    return any(
+        reference["user_id"] == interaction.user.id
+        and reference["message_id"] == message.id
+        and reference["channel_id"] == interaction.channel_id
+        for reference in request.get("messages", [])
+    )
+
+
+# ============================================================
+# PRIVATE FEHLERMELDUNG
+# ============================================================
+
+async def send_private_error(
+    interaction,
+    content
+):
+
+    try:
+
+        if interaction.response.is_done():
+
+            await interaction.followup.send(
+                content,
+                ephemeral=True,
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
+            )
+
+        else:
+
+            await interaction.response.send_message(
+                content,
+                ephemeral=True,
+                allowed_mentions=(
+                    discord.AllowedMentions.none()
+                )
+            )
+
+    except discord.HTTPException:
+
+        logger.warning(
+            "Private Löschfehlermeldung konnte "
+            "nicht zugestellt werden."
+        )
+
+
+# ============================================================
+# LÖSCHANFRAGE ERSTELLEN
 # ============================================================
 
 async def create_delete_request(
@@ -229,24 +381,26 @@ async def create_delete_request(
     if not interaction.response.is_done():
 
         await interaction.response.defer(
-            ephemeral=True,
-            thinking=True
+            thinking=False
         )
 
     async with planer.event_lock:
 
-        event_data = planer.events.get(event_id)
+        event_data = get_interaction_event(
+            planer,
+            interaction,
+            event_id,
+            require_event_message=False
+        )
 
-        if (
-            event_data is None
-            or interaction.channel_id
-            != event_data["channel_id"]
-            or event_data["channel_id"]
-            not in planer.channel_ids
+        if not is_valid_request_event(
+            planer,
+            event_data
         ):
 
-            await interaction.edit_original_response(
-                content="Diese Veranstaltung existiert nicht mehr."
+            await send_private_error(
+                interaction,
+                "Diese Veranstaltung ist nicht mehr verfügbar."
             )
 
             return False
@@ -256,8 +410,9 @@ async def create_delete_request(
             event_data
         ):
 
-            await interaction.edit_original_response(
-                content="Du darfst keine Löschanfrage stellen."
+            await send_private_error(
+                interaction,
+                "Du darfst keine Löschanfrage stellen."
             )
 
             return False
@@ -272,14 +427,17 @@ async def create_delete_request(
             in ("pending", "processing")
         ):
 
-            await interaction.edit_original_response(
-                content=(
-                    "Für diese Veranstaltung existiert "
-                    "bereits eine offene Löschanfrage."
-                )
+            await send_private_error(
+                interaction,
+                "Für diese Veranstaltung existiert "
+                "bereits eine offene Löschanfrage."
             )
 
             return False
+
+        # ====================================================
+        # SERVER UND PERSONENKREIS ÜBERPRÜFEN
+        # ====================================================
 
         try:
 
@@ -288,14 +446,61 @@ async def create_delete_request(
                 event_data
             )
 
+            requester = await get_request_member(
+                guild,
+                interaction.user.id
+            )
+
+            if (
+                requester is None
+                or not can_request_event_deletion(
+                    requester,
+                    event_data
+                )
+            ):
+
+                await send_private_error(
+                    interaction,
+                    "Du darfst keine Löschanfrage mehr stellen."
+                )
+
+                return False
+
+            channel = None
+
+            if is_managed_event(event_data):
+
+                channel = await get_event_chat(
+                    planer,
+                    event_data
+                )
+
+                if channel is None:
+
+                    raise ValueError(
+                        "Der Veranstaltungskanal existiert nicht mehr."
+                    )
+
+                if not channel.permissions_for(
+                    requester
+                ).view_channel:
+
+                    raise ValueError(
+                        "Kein Zugriff auf die Veranstaltung."
+                    )
+
             recipients = await collect_request_recipients(
                 guild,
-                event_data
+                event_data,
+                channel
             )
 
         except (
             discord.HTTPException,
-            ValueError
+            discord.ClientException,
+            ValueError,
+            TypeError,
+            KeyError
         ):
 
             logger.exception(
@@ -303,25 +508,27 @@ async def create_delete_request(
                 "nicht ermittelt werden."
             )
 
-            await interaction.edit_original_response(
-                content=(
-                    "Die Empfänger der Löschanfrage "
-                    "konnten nicht ermittelt werden."
-                )
+            await send_private_error(
+                interaction,
+                "Die Empfänger der Löschanfrage "
+                "konnten nicht ermittelt werden."
             )
 
             return False
 
         if not recipients:
 
-            await interaction.edit_original_response(
-                content=(
-                    "Es sind keine berechtigten "
-                    "Empfänger verfügbar."
-                )
+            await send_private_error(
+                interaction,
+                "Es sind keine genehmigungsberechtigten "
+                "Empfänger verfügbar."
             )
 
             return False
+
+        # ====================================================
+        # LÖSCHANFRAGE VORBEREITEN
+        # ====================================================
 
         request = {
             "request_id": uuid.uuid4().hex,
@@ -356,14 +563,16 @@ async def create_delete_request(
                     existing_request
                 )
 
-            await interaction.edit_original_response(
-                content=(
-                    "Die Löschanfrage konnte nicht "
-                    "gespeichert werden."
-                )
+            await send_private_error(
+                interaction,
+                "Die Löschanfrage konnte nicht gespeichert werden."
             )
 
             return False
+
+        # ====================================================
+        # LÖSCHANFRAGEN PER DM VERSENDEN
+        # ====================================================
 
         failed = 0
 
@@ -371,13 +580,37 @@ async def create_delete_request(
 
             try:
 
-                user = planer.bot.get_user(user_id)
+                # Berechtigung vor dem Versand
+                # erneut überprüfen.
 
-                if user is None:
+                member = await get_request_member(
+                    guild,
+                    user_id
+                )
 
-                    user = await planer.bot.fetch_user(
-                        user_id
+                if (
+                    member is None
+                    or member.bot
+                    or not can_decide_delete_request(
+                        member,
+                        event_data
                     )
+                ):
+
+                    failed += 1
+
+                    continue
+
+                if (
+                    channel is not None
+                    and not channel.permissions_for(
+                        member
+                    ).view_channel
+                ):
+
+                    failed += 1
+
+                    continue
 
                 view = AOMDeleteRequestView(
                     planer,
@@ -386,7 +619,7 @@ async def create_delete_request(
                     request["request_id"]
                 )
 
-                message = await user.send(
+                message = await member.send(
                     embed=create_request_embed(
                         event_data,
                         request
@@ -402,6 +635,9 @@ async def create_delete_request(
                     "channel_id": message.channel.id,
                     "message_id": message.id
                 })
+
+                # Jede erfolgreich versendete
+                # Direktnachricht dauerhaft speichern.
 
                 try:
 
@@ -434,12 +670,24 @@ async def create_delete_request(
                     user_id
                 )
 
+        # ====================================================
+        # KEINE ERFOLGREICHE ZUSTELLUNG
+        # ====================================================
+
         if not request["messages"]:
 
-            event_data.pop(
-                "delete_request",
-                None
-            )
+            if existing_request is None:
+
+                event_data.pop(
+                    "delete_request",
+                    None
+                )
+
+            else:
+
+                event_data["delete_request"] = (
+                    existing_request
+                )
 
             try:
 
@@ -454,49 +702,45 @@ async def create_delete_request(
                     "nicht aus dem Speicher entfernt werden."
                 )
 
-            await interaction.edit_original_response(
-                content=(
-                    "Die Löschanfrage konnte niemandem "
-                    "zugestellt werden."
-                )
+            await send_private_error(
+                interaction,
+                "Die Löschanfrage konnte niemandem "
+                "zugestellt werden."
             )
 
             return False
 
         logger.info(
-            "Löschanfrage erstellt | Event: %s "
-            "| Antragsteller: %s | Zugestellt: %s "
-            "| Fehlgeschlagen: %s",
+            "Löschanfrage erstellt | "
+            "Event: %s | Antragsteller: %s | "
+            "Personenkreis: %s | Zugestellt: %s | "
+            "Fehlgeschlagen: %s",
             event_id,
             interaction.user.id,
+            event_data.get(
+                "audience_role_id",
+                "legacy"
+            ),
             len(request["messages"]),
             failed
         )
 
+    # Nur bei Zustellungsproblemen wird eine
+    # zusätzliche private Meldung angezeigt.
+
     if failed:
 
-        await interaction.edit_original_response(
-            content=(
-                "Die Löschanfrage konnte nicht allen "
-                "Empfängern zugestellt werden."
-            )
+        await send_private_error(
+            interaction,
+            "Die Löschanfrage konnte nicht allen "
+            "berechtigten Empfängern zugestellt werden."
         )
-
-    else:
-
-        try:
-
-            await interaction.delete_original_response()
-
-        except discord.HTTPException:
-
-            pass
 
     return True
 
 
 # ============================================================
-# ALLE DIREKTNACHRICHTEN AKTUALISIEREN
+# DIREKTNACHRICHTEN AKTUALISIEREN
 # ============================================================
 
 async def update_request_messages(
@@ -506,11 +750,22 @@ async def update_request_messages(
     status
 ):
 
-    embed = create_request_embed(
-        event_data,
-        request,
-        status
-    )
+    guild = None
+
+    if is_managed_event(event_data):
+
+        try:
+
+            guild = await get_request_guild(
+                planer,
+                event_data
+            )
+
+        except ValueError:
+
+            logger.warning(
+                "Server für Löschanfrage nicht verfügbar."
+            )
 
     for reference in request.get("messages", []):
 
@@ -526,6 +781,20 @@ async def update_request_messages(
                     reference["channel_id"]
                 )
 
+            if not isinstance(
+                channel,
+                discord.DMChannel
+            ):
+
+                continue
+
+            if (
+                channel.recipient is None
+                or channel.recipient.id != reference["user_id"]
+            ):
+
+                continue
+
             message = await channel.fetch_message(
                 reference["message_id"]
             )
@@ -537,6 +806,71 @@ async def update_request_messages(
             ):
 
                 continue
+
+            expected_ids = {
+                f'aom:delete:approve:{request["request_id"]}',
+                f'aom:delete:reject:{request["request_id"]}'
+            }
+
+            component_ids = {
+                getattr(component, "custom_id", None)
+                for row in message.components
+                for component in getattr(row, "children", [])
+            }
+
+            if not expected_ids.intersection(
+                component_ids
+            ):
+
+                continue
+
+            permitted = True
+
+            if is_managed_event(event_data):
+
+                permitted = False
+
+                if guild is not None:
+
+                    try:
+
+                        member = await get_request_member(
+                            guild,
+                            reference["user_id"]
+                        )
+
+                        permitted = (
+                            member is not None
+                            and can_decide_delete_request(
+                                member,
+                                event_data
+                            )
+                        )
+
+                    except discord.HTTPException:
+
+                        logger.warning(
+                            "Empfängerberechtigung konnte "
+                            "nicht erneut geprüft werden."
+                        )
+
+            if permitted:
+
+                embed = create_request_embed(
+                    event_data,
+                    request,
+                    status
+                )
+
+            else:
+
+                # Keine aktualisierten Veranstaltungsdaten
+                # an inzwischen unberechtigte Nutzer senden.
+
+                embed = discord.Embed(
+                    title="Löschanfrage nicht mehr verfügbar",
+                    color=discord.Color.dark_grey()
+                )
 
             await message.edit(
                 embed=embed,
@@ -571,22 +905,29 @@ async def decide_delete_request(
     approve
 ):
 
-    await interaction.response.defer()
+    await interaction.response.defer(
+        thinking=False
+    )
 
     async with planer.event_lock:
 
         event_data = planer.events.get(event_id)
 
-        if event_data is None:
+        if not is_valid_request_event(
+            planer,
+            event_data
+        ):
 
-            await interaction.followup.send(
-                "Diese Veranstaltung existiert nicht mehr.",
-                ephemeral=True
+            await send_private_error(
+                interaction,
+                "Diese Veranstaltung ist nicht mehr verfügbar."
             )
 
             return
 
-        request = event_data.get("delete_request")
+        request = event_data.get(
+            "delete_request"
+        )
 
         if (
             request is None
@@ -594,31 +935,33 @@ async def decide_delete_request(
             or request.get("status") != "pending"
         ):
 
-            await interaction.followup.send(
-                "Diese Löschanfrage ist nicht mehr offen.",
-                ephemeral=True
+            await send_private_error(
+                interaction,
+                "Diese Löschanfrage ist nicht mehr offen."
             )
 
             return
 
-        valid_message = any(
-            reference["user_id"] == interaction.user.id
-            and interaction.message is not None
-            and reference["message_id"]
-            == interaction.message.id
-            and reference["channel_id"]
-            == interaction.channel_id
-            for reference in request.get("messages", [])
-        )
+        # ====================================================
+        # DIREKTNACHRICHT ÜBERPRÜFEN
+        # ====================================================
 
-        if not valid_message:
+        if not is_valid_request_interaction(
+            planer,
+            interaction,
+            request
+        ):
 
-            await interaction.followup.send(
-                "Diese Löschanfrage ist nicht für dich bestimmt.",
-                ephemeral=True
+            await send_private_error(
+                interaction,
+                "Diese Löschanfrage ist nicht für dich bestimmt."
             )
 
             return
+
+        # ====================================================
+        # AKTUELLE GENEHMIGUNGSRECHTE ÜBERPRÜFEN
+        # ====================================================
 
         try:
 
@@ -632,35 +975,71 @@ async def decide_delete_request(
                 interaction.user.id
             )
 
+            if (
+                member is None
+                or not can_decide_delete_request(
+                    member,
+                    event_data
+                )
+            ):
+
+                await send_private_error(
+                    interaction,
+                    "Du darfst diese Löschanfrage "
+                    "nicht entscheiden."
+                )
+
+                return
+
+            if is_managed_event(event_data):
+
+                channel = await get_event_chat(
+                    planer,
+                    event_data
+                )
+
+                if channel is None:
+
+                    raise ValueError(
+                        "Veranstaltungskanal nicht verfügbar."
+                    )
+
+                if not channel.permissions_for(
+                    member
+                ).view_channel:
+
+                    await send_private_error(
+                        interaction,
+                        "Du besitzt keinen Zugriff mehr "
+                        "auf diese Veranstaltung."
+                    )
+
+                    return
+
         except (
             discord.HTTPException,
-            ValueError
+            discord.ClientException,
+            ValueError,
+            TypeError,
+            KeyError
         ):
 
-            await interaction.followup.send(
-                "Deine Berechtigungen konnten nicht geprüft werden.",
-                ephemeral=True
+            await send_private_error(
+                interaction,
+                "Deine Berechtigungen konnten "
+                "nicht überprüft werden."
             )
 
             return
 
-        if (
-            member is None
-            or not can_decide_delete_request(
-                member,
-                event_data
-            )
-        ):
-
-            await interaction.followup.send(
-                "Du darfst diese Löschanfrage nicht entscheiden.",
-                ephemeral=True
-            )
-
-            return
+        # ====================================================
+        # ENTSCHEIDUNG DAUERHAFT SPEICHERN
+        # ====================================================
 
         request["status"] = (
-            "processing" if approve else "rejected"
+            "processing"
+            if approve
+            else "rejected"
         )
 
         request["decided_by"] = interaction.user.id
@@ -676,15 +1055,25 @@ async def decide_delete_request(
         except AOMStorageError:
 
             request["status"] = "pending"
-            request["decided_by"] = None
-            request.pop("decided_at", None)
 
-            await interaction.followup.send(
-                "Die Entscheidung konnte nicht gespeichert werden.",
-                ephemeral=True
+            request["decided_by"] = None
+
+            request.pop(
+                "decided_at",
+                None
+            )
+
+            await send_private_error(
+                interaction,
+                "Die Entscheidung konnte nicht "
+                "gespeichert werden."
             )
 
             return
+
+        # ====================================================
+        # LÖSCHANFRAGE ABGELEHNT
+        # ====================================================
 
         if not approve:
 
@@ -696,13 +1085,17 @@ async def decide_delete_request(
             )
 
             logger.info(
-                "Löschanfrage abgelehnt | Event: %s "
-                "| Nutzer: %s",
+                "Löschanfrage abgelehnt | "
+                "Event: %s | Nutzer: %s",
                 event_id,
                 interaction.user.id
             )
 
             return
+
+    # ========================================================
+    # GENEHMIGTE VERANSTALTUNG LÖSCHEN
+    # ========================================================
 
     # Die eigentliche Löschung erfolgt außerhalb
     # des Locks, da die Verwaltungsfunktion
@@ -730,7 +1123,13 @@ async def decide_delete_request(
 
     async with planer.event_lock:
 
-        current_event = planer.events.get(event_id)
+        current_event = planer.events.get(
+            event_id
+        )
+
+        # ====================================================
+        # LÖSCHUNG ERFOLGREICH
+        # ====================================================
 
         if success:
 
@@ -742,6 +1141,17 @@ async def decide_delete_request(
                 request,
                 "approved"
             )
+
+            logger.info(
+                "Löschanfrage genehmigt und ausgeführt | "
+                "Event: %s | Nutzer: %s",
+                event_id,
+                interaction.user.id
+            )
+
+        # ====================================================
+        # LÖSCHUNG FEHLGESCHLAGEN
+        # ====================================================
 
         elif current_event is not None:
 
@@ -756,8 +1166,13 @@ async def decide_delete_request(
             ):
 
                 current_request["status"] = "pending"
+
                 current_request["decided_by"] = None
-                current_request.pop("decided_at", None)
+
+                current_request.pop(
+                    "decided_at",
+                    None
+                )
 
                 try:
 
@@ -770,11 +1185,15 @@ async def decide_delete_request(
                         "zurückgesetzt werden."
                     )
 
-            await interaction.followup.send(
+            await send_private_error(
+                interaction,
                 "Die Löschung konnte nicht abgeschlossen "
-                "werden. Bitte versuche es erneut.",
-                ephemeral=True
+                "werden. Bitte überprüfe die Veranstaltung."
             )
+
+        # ====================================================
+        # VERANSTALTUNG EXISTIERT NICHT MEHR
+        # ====================================================
 
         else:
 
@@ -787,30 +1206,45 @@ async def decide_delete_request(
 
 
 # ============================================================
-# OFFENE ANFRAGEN NACH BOT-NEUSTART REGISTRIEREN
+# LÖSCHANFRAGEN NACH BOT-NEUSTART REGISTRIEREN
 # ============================================================
 
 def register_delete_request_views(planer):
 
     changed = False
 
+    registered = 0
+
     for event_id, event_data in planer.events.items():
 
-        if event_data.get("channel_id") not in planer.channel_ids:
+        if not is_valid_request_event(
+            planer,
+            event_data
+        ):
 
             continue
 
-        request = event_data.get("delete_request")
+        request = event_data.get(
+            "delete_request"
+        )
 
         if not request:
 
             continue
 
+        # Eine beim Neustart unterbrochene
+        # Löschanfrage erneut freigeben.
+
         if request.get("status") == "processing":
 
             request["status"] = "pending"
+
             request["decided_by"] = None
-            request.pop("decided_at", None)
+
+            request.pop(
+                "decided_at",
+                None
+            )
 
             changed = True
 
@@ -820,11 +1254,25 @@ def register_delete_request_views(planer):
 
         if not request.get("messages"):
 
-            event_data.pop("delete_request", None)
+            event_data.pop(
+                "delete_request",
+                None
+            )
 
             changed = True
 
             continue
+
+        # Kompatibilität mit älteren Datensätzen.
+
+        if not request.get("recipient_ids"):
+
+            request["recipient_ids"] = sorted({
+                reference["user_id"]
+                for reference in request["messages"]
+            })
+
+            changed = True
 
         for reference in request["messages"]:
 
@@ -841,6 +1289,8 @@ def register_delete_request_views(planer):
                     view,
                     message_id=reference["message_id"]
                 )
+
+                registered += 1
 
             except (
                 ValueError,
@@ -866,14 +1316,24 @@ def register_delete_request_views(planer):
                 "konnten nicht gespeichert werden."
             )
 
+    logger.info(
+        "Persistente Löschanfragen registriert: %s",
+        registered
+    )
+
 
 # ============================================================
-# OFFENE ANFRAGEN BEI ANDERWEITIGER LÖSCHUNG SCHLIESSEN
+# OFFENE LÖSCHANFRAGEN UNGÜLTIG MACHEN
 # ============================================================
 
-async def expire_delete_request(planer, event_data):
+async def expire_delete_request(
+    planer,
+    event_data
+):
 
-    request = event_data.get("delete_request")
+    request = event_data.get(
+        "delete_request"
+    )
 
     if not request:
 
@@ -885,6 +1345,8 @@ async def expire_delete_request(planer, event_data):
     ):
 
         return
+
+    request["status"] = "expired"
 
     await update_request_messages(
         planer,

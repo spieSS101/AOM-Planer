@@ -50,15 +50,21 @@ WISH_CATEGORIES = {
 }
 
 
+# ============================================================
+# DATUMSFUNKTIONEN
+# ============================================================
+
 def format_date(date_string):
 
     try:
+
         parsed = datetime.strptime(
             date_string,
             "%d.%m.%Y"
         )
 
     except ValueError:
+
         return discord.utils.escape_markdown(
             date_string
         )
@@ -72,27 +78,32 @@ def format_date(date_string):
 def date_sort_key(value):
 
     try:
+
         return (
             0,
             datetime.strptime(value, "%d.%m.%Y")
         )
 
     except ValueError:
+
         return (1, datetime.max)
 
 
 def date_button_key(value):
 
     try:
+
         datetime.strptime(
             value,
             "%d.%m.%Y"
         )
 
         if len(value) <= 10:
+
             return value
 
     except ValueError:
+
         pass
 
     return sha256(
@@ -108,6 +119,10 @@ def get_deletion_date(event_data):
         event_data
     ).astimezone(BERLIN_TIMEZONE)
 
+
+# ============================================================
+# DISCORD-KOMPONENTENLIMIT
+# ============================================================
 
 def validate_layout_limits(layout):
 
@@ -351,6 +366,39 @@ class AOMEventLayout(discord.ui.LayoutView):
         )
 
         self.add_item(self.container)
+
+        # Verfügbare Komponenten berechnen.
+        # Dekorative Abstände nur reduzieren, wenn notwendig.
+
+        base = (
+            1
+            + 1
+            + 2
+            + int(bool(event_data.get("google_maps")))
+            + int(bool(event_data.get("apple_maps")))
+            + (3 if get_thread_url(event_data) else 0)
+            + 1
+            + (2 if event_data.get("dates") else 0)
+            + 5
+            + 1
+            + 9
+            + 2 * sum(
+                bool(
+                    event_data.get("wishes", {}).get(category)
+                )
+                for category in WISH_CATEGORIES
+            )
+            + 5
+            + 1
+        )
+
+        spare = MAX_MESSAGE_COMPONENTS - base
+
+        self.category_spacing = spare >= 2
+
+        self.management_spacing = (
+            spare >= 3 or spare == 1
+        )
 
         self.build_header()
         self.build_location()
@@ -785,7 +833,7 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         for index, category in enumerate(WISH_CATEGORIES):
 
-            if index > 0:
+            if index > 0 and self.category_spacing:
 
                 self.add_space(large=True)
 
@@ -932,7 +980,9 @@ class AOMEventLayout(discord.ui.LayoutView):
 
     def build_management(self):
 
-        self.add_space(large=True)
+        if self.management_spacing:
+
+            self.add_space(large=True)
 
         votes_button = discord.ui.Button(
             label="Stimmen",
@@ -952,9 +1002,9 @@ class AOMEventLayout(discord.ui.LayoutView):
             )
         )
 
-        time_button = discord.ui.Button(
-            label="Uhrzeit",
-            emoji="🕒",
+        edit_button = discord.ui.Button(
+            label="Bearbeiten",
+            emoji="✏️",
             style=discord.ButtonStyle.secondary,
             custom_id=(
                 f"aom:management:time:{self.event_id}"
@@ -1032,7 +1082,7 @@ class AOMEventLayout(discord.ui.LayoutView):
                 self.event_id
             )
 
-        async def time_callback(interaction):
+        async def edit_callback(interaction):
 
             from aom_time import open_time_modal
 
@@ -1054,14 +1104,14 @@ class AOMEventLayout(discord.ui.LayoutView):
 
         votes_button.callback = votes_callback
         wishes_button.callback = wishes_callback
-        time_button.callback = time_callback
+        edit_button.callback = edit_callback
         delete_button.callback = delete_callback
 
         self.container.add_item(
             discord.ui.ActionRow(
                 votes_button,
                 wishes_button,
-                time_button,
+                edit_button,
                 delete_button
             )
         )

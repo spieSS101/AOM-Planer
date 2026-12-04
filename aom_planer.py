@@ -27,6 +27,8 @@ from aom_cleanup import AOMCleanup
 
 from aom_threads import restore_event_thread
 
+from aom_delete_requests import register_delete_request_views
+
 from aom_storage import (
     load_events,
     save_events,
@@ -115,6 +117,8 @@ class AOMPlaner(commands.Cog):
         )
 
         register_event_views(self)
+
+        register_delete_request_views(self)
 
         self.cleanup.start()
 

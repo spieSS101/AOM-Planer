@@ -1,5 +1,3 @@
-
-
 import discord
 
 
@@ -18,7 +16,7 @@ LEGACY_CHANNEL_IDS = frozenset({
 
 
 # ============================================================
-# AOM-PERSONENKREISE
+# AOM-GRUPPEN
 # ============================================================
 
 AUDIENCE_ROLES = {
@@ -26,7 +24,10 @@ AUDIENCE_ROLES = {
     1578160677946925157: "BWI AOM",
     1578460402956763136: "kleiner BWI kreis",
     1578465418144784566: "AOM Reserve 1",
-    1578465480941764729: "AOM Reserve 2"
+    1578465480941764729: "AOM Reserve 2",
+    1578905720462770298: "AOM Reserve 3",
+    1578905819855065149: "AOM Reserve 4",
+    1578905877228814517: "AOM Reserve 5"
 }
 
 
@@ -84,7 +85,7 @@ def is_event_creator(member, event_data):
 
 
 # ============================================================
-# AUSWÄHLBARE AOM-PERSONENKREISE
+# AUSWÄHLBARE AOM-GRUPPEN
 # ============================================================
 
 def get_audience_roles(member):
@@ -96,7 +97,7 @@ def get_audience_roles(member):
 
         return []
 
-    # Spieß darf immer sämtliche AOM-Gruppen auswählen.
+    # Spieß darf sämtliche AOM-Gruppen auswählen.
 
     if is_spiess(member):
 
@@ -135,15 +136,19 @@ def can_create_event(member, role_id):
 
 
 # ============================================================
-# ZUGRIFF AUF EINE VERANSTALTUNG
+# VERANSTALTUNGS-TC VALIDIEREN
 # ============================================================
 
 def get_permission_channel(member, event_data, channel=None):
-    """Nur den eindeutig zugeordneten Veranstaltungs-TC verwenden."""
+
     if channel is None:
-        channel = member.guild.get_channel(event_data.get("chat_channel_id"))
+
+        channel = member.guild.get_channel(
+            event_data.get("chat_channel_id")
+        )
 
     if not isinstance(channel, discord.TextChannel):
+
         return None
 
     if (
@@ -151,65 +156,110 @@ def get_permission_channel(member, event_data, channel=None):
         or channel.id in LEGACY_CHANNEL_IDS
         or channel.guild.id != event_data.get("guild_id")
         or channel.category_id != EVENT_CATEGORY_ID
-        or channel.topic != f'AOM | Event-ID: {event_data.get("event_id")}'
+        or channel.topic != (
+            f'AOM | Event-ID: {event_data.get("event_id")}'
+        )
     ):
+
         return None
 
     return channel
 
 
+# ============================================================
+# ZUGRIFF AUF EINE VERANSTALTUNG
+# ============================================================
+
 def can_access_event(member, event_data):
+
     # Kompatibilität mit alten Veranstaltungen.
+
     if "audience_role_id" not in event_data:
+
         return True
 
     if not isinstance(member, discord.Member) or member.bot:
+
         return False
 
     if member.guild.id != event_data.get("guild_id"):
+
         return False
 
     role_id = event_data.get("audience_role_id")
+
     if role_id not in AUDIENCE_ROLES:
+
         return False
 
     if is_admin(member):
+
         return True
 
-    channel = get_permission_channel(member, event_data)
+    channel = get_permission_channel(
+        member,
+        event_data
+    )
+
     if channel is None:
-        # Individuelle Freigaben niemals ohne Kanalprüfung annehmen.
+
         return False
 
-    return can_join_planning_thread(member, event_data, channel)
+    return can_join_planning_thread(
+        member,
+        event_data,
+        channel
+    )
 
 
 # ============================================================
 # AUTOMATISCHE AUFNAHME IN PLANUNGSTHREADS
 # ============================================================
 
-def can_join_planning_thread(member, event_data, channel=None):
+def can_join_planning_thread(
+    member,
+    event_data,
+    channel=None
+):
+
     if not isinstance(member, discord.Member) or member.bot:
+
         return False
 
     if member.guild.id != event_data.get("guild_id"):
+
         return False
 
     role_id = event_data.get("audience_role_id")
+
     if role_id not in AUDIENCE_ROLES:
+
         return False
 
-    channel = get_permission_channel(member, event_data, channel)
+    channel = get_permission_channel(
+        member,
+        event_data,
+        channel
+    )
+
     if channel is None:
+
         return False
 
-    # Admin-Rechte allein führen nicht zu automatischen Einladungen.
-    # Neben Gruppenmitgliedern und Spieß sind gezielt freigegebene
-    # Einzelmitglieder berechtigt (Kanal ansehen = Erlauben).
-    individually_allowed = channel.overwrites_for(member).view_channel is True
+    # Admin-Rechte allein führen nicht zu Einladungen.
+    # Gruppenmitglieder, Spieß und individuell
+    # freigegebene Mitglieder werden aufgenommen.
+
+    individually_allowed = (
+        channel.overwrites_for(member).view_channel is True
+    )
 
     return (
-        (is_spiess(member) or has_role(member, role_id) or individually_allowed)
+        (
+            is_spiess(member)
+            or has_role(member, role_id)
+            or individually_allowed
+        )
         and channel.permissions_for(member).view_channel
     )
 

@@ -2,7 +2,10 @@ import logging
 
 import discord
 
-from aom_permissions import STARTING_POINT_ID, AUDIENCE_ROLES
+from aom_permissions import (
+    STARTING_POINT_ID,
+    get_audience_roles
+)
 
 
 logger = logging.getLogger(__name__)
@@ -294,26 +297,10 @@ async def show_groups(planer, interaction):
 
             return
 
-        # Ausschließlich tatsächlich vorhandene Rollen.
-        # Keine Sonderregel für Spieß oder Administratoren.
+        # Spieß sieht alle vorhandenen AOM-Gruppen.
+        # Reguläre Nutzer sehen nur ihre eigenen Gruppen.
 
-        requester_role_ids = {
-            role.id for role in requester.roles
-        }
-
-        roles = []
-
-        for role_id in AUDIENCE_ROLES:
-
-            if role_id not in requester_role_ids:
-
-                continue
-
-            role = interaction.guild.get_role(role_id)
-
-            if role is not None:
-
-                roles.append(role)
+        roles = get_audience_roles(requester)
 
         pages = build_group_pages(
             roles,

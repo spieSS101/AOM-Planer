@@ -1,6 +1,4 @@
-
 import logging
-
 from datetime import datetime, timezone
 
 import discord
@@ -286,6 +284,18 @@ async def cleanup_missing_event(planer, event_id, event_data):
 
     if is_managed_event(event_data):
 
+        # Nur aktive und eindeutig zugeordnete
+        # Veranstaltungen dürfen gelöscht werden.
+
+        if (
+            event_data.get("status") != "active"
+            or event_data.get("event_id") != event_id
+            or not event_data.get("chat_channel_id")
+            or not event_data.get("thread_id")
+            or event_data.get("channel_id") != event_data.get("thread_id")
+        ):
+            return False
+
         try:
 
             channel = await get_event_chat(
@@ -293,30 +303,40 @@ async def cleanup_missing_event(planer, event_id, event_data):
                 event_data
             )
 
+            if channel is not None:
+
+                # Prüfen, ob der Planungsthread tatsächlich
+                # gelöscht wurde und nicht nur archiviert ist.
+
+                thread = await get_event_thread(
+                    planer,
+                    event_data
+                )
+
+                if thread is not None:
+                    return False
+
+                # Vorhandene geschützte Löschfunktion verwenden.
+
+                from aom_management import delete_managed_event_space
+
+                await delete_managed_event_space(
+                    planer,
+                    event_data
+                )
+
         except (
             discord.HTTPException,
+            discord.ClientException,
+            AOMStorageError,
             ValueError,
             TypeError,
             KeyError
         ):
 
             logger.exception(
-                "Veranstaltungskanal konnte nicht "
-                "überprüft werden | Event: %s",
-                event_id
-            )
-
-            return False
-
-        # Solange der TC existiert, dürfen der Chatverlauf
-        # und die gespeicherten Daten nicht gelöscht werden.
-
-        if channel is not None:
-
-            logger.warning(
-                "Veranstaltungs-TC weiterhin vorhanden. "
-                "Automatische Löschung verweigert "
-                "| Event: %s",
+                "Verwaister Veranstaltungskanal konnte nicht "
+                "gelöscht werden | Event: %s",
                 event_id
             )
 
@@ -327,6 +347,9 @@ async def cleanup_missing_event(planer, event_id, event_data):
             event_id,
             event_data
         )
+
+    # Alte Veranstaltungen besitzen keinen eigenen TC.
+    # Permanente Planungskanäle bleiben erhalten.
 
     try:
 
@@ -492,28 +515,34 @@ async def restore_managed_event(
 
         return "removed" if removed else "failed"
 
-    # Neue Kanalberechtigungen einschließlich Spieß.
-
-    channel = await restore_chat_permissions(
-        channel,
-        event_data
-    )
-
     thread = await get_event_thread(
         planer,
         event_data
     )
 
+    # Wurde der Planungsthread während der Offline-Zeit
+    # gelöscht, wird auch der zugehörige TC entfernt.
+
     if thread is None:
 
-        logger.error(
-            "Planungsthread fehlt. "
-            "Veranstaltungs-TC und gespeicherte Daten "
-            "bleiben erhalten | Event: %s",
+        logger.info(
+            "Planungsthread fehlt. Veranstaltung wird "
+            "vollständig bereinigt | Event: %s",
             event_id
         )
 
-        return "failed"
+        removed = await cleanup_missing_event(
+            planer,
+            event_id,
+            event_data
+        )
+
+        return "removed" if removed else "failed"
+
+    channel = await restore_chat_permissions(
+        channel,
+        event_data
+    )
 
     if thread.id != event_data["channel_id"]:
         raise ValueError(
@@ -594,15 +623,22 @@ async def restore_managed_event(
             exc_info=True
         )
 
-    # Alle fehlenden berechtigten Mitglieder nachträglich aufnehmen.
-    # Bereits vorhandene Mitglieder werden nicht erneut eingeladen.
+    # Fehlende berechtigte Mitglieder nachträglich aufnehmen.
+
     failures = await sync_planning_thread_members(
-        planer, channel, thread, event_data
+        planer,
+        channel,
+        thread,
+        event_data
     )
+
     if failures:
+
         logger.warning(
-            "AOM-Threadaufnahme unvollständig | Event: %s | Fehler: %s",
-            event_id, len(failures)
+            "AOM-Threadaufnahme unvollständig "
+            "| Event: %s | Fehler: %s",
+            event_id,
+            len(failures)
         )
 
     event_data["location_pending"] = False
@@ -778,7 +814,7 @@ async def restore_events(planer):
                     continue
 
                 # Unvollständige Erstellungen werden
-                # bereits vom zentralen Bot behandelt.
+                # vom zentralen Bot behandelt.
 
                 if (
                     is_managed_event(event_data)
@@ -805,8 +841,8 @@ async def restore_events(planer):
                     event_data
                 )
 
-                # Abgelaufene Veranstaltungen nicht
-                # erneut aktivieren oder Mitglieder einladen.
+                # Abgelaufene Veranstaltungen werden durch
+                # den automatischen Cleanup entfernt.
 
                 if now >= expiration_date:
 
@@ -860,8 +896,8 @@ async def restore_events(planer):
                     event_id
                 )
 
-                # Ein Fehler darf nicht zur Löschung
-                # vorhandener Veranstaltungsdaten führen.
+                # Fehler dürfen nicht zur unkontrollierten
+                # Löschung gespeicherter Daten führen.
 
                 continue
 

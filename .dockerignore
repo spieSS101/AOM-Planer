@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.env.*
+.venv
+venv/
+__pycache__/
+*.py[cod]
+aom_events.json
+aom_events.json.*
+data/
+Dockerfile
+docker-compose.yml
+.dockerignore
+.vscode/
+.idea/

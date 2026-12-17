@@ -1,0 +1,13 @@
+services:
+  aom-planer:
+    build: .
+    image: aom-planer:latest
+    container_name: aom-planer
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - aom-data:/data
+
+volumes:
+  aom-data:

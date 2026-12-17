@@ -8,7 +8,11 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(
+    os.getenv("AOM_DATA_DIR") or Path(__file__).resolve().parent
+)
+
+BASE_DIR.mkdir(parents=True, exist_ok=True)
 
 STORAGE_FILE = BASE_DIR / "aom_events.json"
 
